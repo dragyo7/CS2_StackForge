@@ -47,7 +47,7 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
-from app.services.player_service import build_player_input, to_player_out
+from app.services.player_service import build_player_input, to_player_out, to_players_out_batch
 
 
 def _load_room(db: Session, community_id: str, room_id: str) -> MatchRoom:
@@ -131,13 +131,17 @@ def _to_finalized_out(fin: FinalizedLineup, prop: TeamGeneration) -> FinalizedLi
 
 
 def to_room_out(db: Session, room: MatchRoom) -> MatchRoomOut:
+    sorted_entries = sorted(room.roster_entries, key=lambda r: r.slot_order)
+    hydrated_players = to_players_out_batch(
+        db, room.community_id, [entry.community_player for entry in sorted_entries]
+    )
     roster = [
         RoomPlayerOut(
             slot_order=entry.slot_order,
             locked_team=entry.locked_team,
-            player=to_player_out(db, entry.community_player),
+            player=p_out,
         )
-        for entry in sorted(room.roster_entries, key=lambda r: r.slot_order)
+        for entry, p_out in zip(sorted_entries, hydrated_players)
     ]
     constraints = [
         PairConstraintOut(

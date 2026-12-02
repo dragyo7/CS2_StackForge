@@ -87,6 +87,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export function parseSteamInput(raw: string): {
+  trimmed: string;
+  steamId64: string | null;
+  profileUrl: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { trimmed: '', steamId64: null, profileUrl: null };
+  }
+  if (/^7656119\d{10}$/.test(trimmed)) {
+    return { trimmed, steamId64: trimmed, profileUrl: null };
+  }
+  const lower = trimmed.toLowerCase();
+  const isUrl =
+    lower.includes('steamcommunity.com') ||
+    lower.includes('csstats.gg') ||
+    lower.includes('leetify.com') ||
+    lower.includes('cswatch.gg') ||
+    lower.includes('faceit.com');
+  return {
+    trimmed,
+    steamId64: null,
+    profileUrl: isUrl ? trimmed : null,
+  };
+}
+
 export const api = {
   health: () => request<HealthResponse>('/health'),
 
@@ -106,18 +132,25 @@ export const api = {
       method: 'POST',
     }),
 
-  createPlayer: (payload: {
-    display_name: string;
-    steam_id64?: string | null;
-    steam_profile_url?: string | null;
-    manual_rating?: number | null;
-    premier_rating?: number | null;
-    faceit_elo?: number | null;
-    leetify_rating?: number | null;
-    recent_form?: number | null;
-    primary_role?: RoleType | null;
-    notes?: string | null;
-  }) => request<Player>('/players', { method: 'POST', body: JSON.stringify(payload) }),
+  createPlayer: (
+    payload: {
+      display_name: string;
+      steam_id64?: string | null;
+      steam_profile_url?: string | null;
+      manual_rating?: number | null;
+      premier_rating?: number | null;
+      faceit_elo?: number | null;
+      leetify_rating?: number | null;
+      recent_form?: number | null;
+      primary_role?: RoleType | null;
+      notes?: string | null;
+    },
+    autoRefresh = false,
+  ) =>
+    request<Player>(autoRefresh ? '/players?auto_refresh=true' : '/players', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   updatePlayer: (id: string, payload: Record<string, unknown>) =>
     request<Player>(`/players/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import SessionLocal, engine
@@ -55,6 +59,19 @@ app.include_router(rooms_router)
 app.include_router(platform_router)
 
 
+def _resolve_frontend_dist() -> Path | None:
+    override = (os.getenv("STACKFORGE_FRONTEND_DIST") or "").strip()
+    candidates = [Path(override)] if override else []
+    candidates.append(Path(__file__).resolve().parents[2] / "frontend" / "dist")
+    for cand in candidates:
+        if (cand / "index.html").is_file():
+            return cand
+    return None
+
+
+FRONTEND_DIST = _resolve_frontend_dist()
+
+
 @app.get("/api/health")
 def health():
     sched = scheduler.get_scheduler_health()
@@ -67,6 +84,22 @@ def health():
             "cswatch": "public_ready",
         },
         "map_policy": "random_no_picker",
+        "frontend_bundle": "mounted" if FRONTEND_DIST else "api_only",
         "scheduler": sched["status"],
         "scheduler_detail": sched,
     }
+
+
+if FRONTEND_DIST is not None:
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found.")
+        target = (FRONTEND_DIST / full_path).resolve()
+        if full_path and target.is_file() and FRONTEND_DIST.resolve() in target.parents:
+            return FileResponse(target)
+        return FileResponse(FRONTEND_DIST / "index.html")

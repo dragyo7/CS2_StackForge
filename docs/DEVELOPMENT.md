@@ -19,9 +19,10 @@ Derived by AST scanning all non-stdlib imports across `backend/app/` and verifyi
 - `fastapi==0.165.0` — REST API framework & OpenAPI schemas
 - `httpx==0.28.1` — Async external provider HTTP client (`TestClient` test transport support)
 - `openpyxl==3.1.5` — `.xlsx` spreadsheet import parsing (`import_service.py`)
+- `psycopg[binary]==3.3.9` — PostgreSQL v3 driver for hosted deployments (`postgres://` / `postgresql://`)
 - `pydantic==2.14.4` — Typed configuration and request/response validation
 - `python-multipart==0.0.34` — FastAPI multipart `UploadFile` / `Form` parsing (`routes/platform.py`)
-- `SQLAlchemy==2.1.9` — ORM models and additive SQLite schema management
+- `SQLAlchemy==2.1.9` — ORM models and dialect-neutral SQLite/PostgreSQL schema management
 - `uvicorn[standard]==0.54.0` — ASGI runtime server used by the launcher and manual startup
 
 ### `backend/requirements-dev.txt`

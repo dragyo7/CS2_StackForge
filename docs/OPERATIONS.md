@@ -11,11 +11,29 @@
 
 ---
 
-## 2. Deployment Secrets & Security Controls
+## 2. Free Cloud Deployment (Render Web Service + Neon PostgreSQL)
+
+StackForge includes [Dockerfile](file:///d:/CS2_StackForge/Dockerfile), [.dockerignore](file:///d:/CS2_StackForge/.dockerignore), [render.yaml](file:///d:/CS2_StackForge/render.yaml), and [backend/.env.example](file:///d:/CS2_StackForge/backend/.env.example) for single-service free hosting:
+
+- **Why Render + External Neon Free Postgres:** Render Free Web Services (`750 hrs/mo`, sleeps after `15m` idle) use an **ephemeral filesystem** (SQLite wipes on restart/sleep), and Render's free PostgreSQL tier **expires after 30 days**. Pairing Render's Docker Web Service with **Neon Free PostgreSQL** (`1 GB`, auto-wakes from scale-to-zero without 30-day deletion or Supabase's 7-day hard pause) keeps player stats, match rooms, and community standings persistent at \$0/month.
+- **How it works cleanly:**
+  1. Multi-stage `Dockerfile` builds `frontend/dist` (`npm run build`) and installs `backend/requirements.txt` on `python:3.12.10-slim`.
+  2. `backend/app/main.py` detects `frontend/dist` and serves both `/api/*` and the React SPA from one port (`$PORT`), eliminating cross-origin cookie/CORS setup.
+  3. `config.py` & `database.py` normalize `postgres://` / `postgresql://` URIs to `postgresql+psycopg://` with `pool_pre_ping=True`, and `migrations.py` runs dialect-safe schema creation on startup.
+- **Render Deploy Steps:**
+  1. Create a free PostgreSQL database on Neon (`https://neon.tech`) and copy its `postgresql://...` URI.
+  2. In Render Dashboard, choose **New -> Blueprint** (or **Web Service -> Docker**) pointing to the GitHub repo ([render.yaml](file:///d:/CS2_StackForge/render.yaml)).
+  3. Set `DATABASE_URL` in Render Environment Variables to the Neon URI (plus optional `STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`).
+  4. Wait for `/api/health` (`status: "ok"`, `frontend_bundle: "mounted"`).
+
+---
+
+## 3. Deployment Secrets & Security Controls
 
 ### Server-Side Secret Vault
-- Optional API keys (`STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) live either in gitignored `backend/.env` or encrypted server-side via **Windows DPAPI** (`CryptProtectData` in `backend/app/services/secrets_service.py` -> gitignored `.stackforge_secrets.dpapi.json`).
-- Keys are never stored inside `backend/stackforge.db`, never logged or returned in plaintext (`GET /api/settings/credentials` exposes `configured: bool` and masked `****1234` hints only), and never bundled into `frontend/`.
+- On Windows local dev, optional API keys (`STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) live in gitignored `backend/.env` or Windows DPAPI (`.stackforge_secrets.dpapi.json`).
+- **On Linux containers (Render):** Set keys via platform Environment Variables (`persistent=True`). Saving keys through the UI file vault on an ephemeral Linux container writes to temporary disk only (`env_recommended=true`).
+- Keys are never stored inside SQLite/Postgres, never logged or returned in plaintext (`GET /api/settings/credentials` exposes `configured: bool` and masked `****1234` hints only), and never bundled into `frontend/`.
 
 ### Operational Security Controls
 - Community data (`notes`, ratings snapshot views, community standings, trust reports/watchlist) stays scoped by `community_id`.

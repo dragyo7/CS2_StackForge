@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: stackforge
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/health
+    envVars:
+      # REQUIRED for persistent hosted data (Render free disk is ephemeral & Render free Postgres expires in 30 days).
+      # Recommended free persistent DB: Neon PostgreSQL (https://neon.tech) connection string (`postgresql://...`).
+      - key: DATABASE_URL
+        sync: false
+      # Optional CS2 Provider API keys (works keyless with Steam XML + Leetify Public v3 + CSWatch)
+      - key: STEAM_API_KEY
+        sync: false
+      - key: FACEIT_API_KEY
+        sync: false
+      - key: LEETIFY_API_KEY
+        sync: false
+      - key: PROVIDER_TIMEOUT_SECONDS
+        value: "5.0"
+      - key: PROVIDER_CACHE_TTL_SECONDS
+        value: "900"

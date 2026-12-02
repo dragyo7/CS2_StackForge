@@ -23,7 +23,7 @@ D:\CS2_StackForge\Start-StackForge.bat
 D:\CS2_StackForge\Start-StackForge.bat -Stop
 ```
 
-Open `http://127.0.0.1:5174/`. Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>` (details in [Operations Guide](docs/OPERATIONS.md)). For manual environment setup, dependency installation (`Python 3.12.10` baseline), testing, and production builds, see [Development Guide](docs/DEVELOPMENT.md).
+Open `http://127.0.0.1:5174/`. Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>`. For free cloud hosting (Render Docker Web Service + Neon PostgreSQL blueprint via [Dockerfile](file:///d:/CS2_StackForge/Dockerfile) & [render.yaml](file:///d:/CS2_StackForge/render.yaml)), see [Operations Guide](docs/OPERATIONS.md); for manual dev setup (`Python 3.12.10` baseline), testing, and builds, see [Development Guide](docs/DEVELOPMENT.md).
 
 ---
 

@@ -25,9 +25,18 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 
-class Settings(BaseModel):
-    database_url: str = os.getenv("DATABASE_URL", "sqlite:///./stackforge.db")
-    cors_origins: list[str] = [
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize hosted PostgreSQL URIs (`postgres://` / `postgresql://`) for SQLAlchemy psycopg3."""
+    url = (raw_url or "").strip() or "sqlite:///./stackforge.db"
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+def _default_cors_origins() -> list[str]:
+    base = [
         o.strip()
         for o in os.getenv(
             "CORS_ORIGINS",
@@ -35,6 +44,15 @@ class Settings(BaseModel):
         ).split(",")
         if o.strip()
     ]
+    render_url = (os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if render_url and render_url not in base:
+        base.append(render_url)
+    return base
+
+
+class Settings(BaseModel):
+    database_url: str = normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///./stackforge.db"))
+    cors_origins: list[str] = _default_cors_origins()
     steam_api_key: str | None = os.getenv("STEAM_API_KEY") or None
     faceit_api_key: str | None = os.getenv("FACEIT_API_KEY") or None
     leetify_api_key: str | None = os.getenv("LEETIFY_API_KEY") or None

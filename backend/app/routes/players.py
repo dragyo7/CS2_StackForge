@@ -39,9 +39,15 @@ def player_rankings(db: Session = Depends(get_db)):
 
 
 @router.post("", response_model=PlayerOut, status_code=201)
-async def create_player(payload: PlayerCreate, db: Session = Depends(get_db)):
+async def create_player(
+    payload: PlayerCreate,
+    auto_refresh: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
-    return await player_service.create_player_with_resolution(db, comm.id, payload)
+    return await player_service.create_player_with_resolution(
+        db, comm.id, payload, auto_refresh=auto_refresh
+    )
 
 
 @router.post("/refresh-all")

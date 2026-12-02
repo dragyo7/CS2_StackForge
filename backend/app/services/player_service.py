@@ -193,12 +193,7 @@ def _aliases_for_player(db: Session, player_id: str) -> list[AliasOut]:
     ]
 
 
-def _stats_for_player(db: Session, player_id: str) -> list[StatSnapshotOut]:
-    rows = db.scalars(
-        select(PlayerStatSnapshot)
-        .where(PlayerStatSnapshot.player_id == player_id)
-        .order_by(PlayerStatSnapshot.captured_at.desc())
-    ).all()
+def _sort_stat_rows(rows: list[PlayerStatSnapshot]) -> list[StatSnapshotOut]:
     scope_rank = {"recent": 0, "season": 1, "lifetime": 2}
     rows_sorted = sorted(
         rows,
@@ -210,18 +205,35 @@ def _stats_for_player(db: Session, player_id: str) -> list[StatSnapshotOut]:
     return [_stat_to_out(st) for st in rows_sorted]
 
 
-def select_effective_player_stats(db: Session, player_id: str) -> dict:
+def _stats_for_player(db: Session, player_id: str) -> list[StatSnapshotOut]:
+    rows = db.scalars(
+        select(PlayerStatSnapshot)
+        .where(PlayerStatSnapshot.player_id == player_id)
+        .order_by(PlayerStatSnapshot.captured_at.desc())
+    ).all()
+    return _sort_stat_rows(rows)
+
+
+def select_effective_player_stats(
+    db: Session,
+    player_id: str,
+    prefetched_rows: list[PlayerStatSnapshot] | None = None,
+) -> dict:
     """
     Explicitly selects recent and lifetime snapshots:
     - Prefers `recent` for recent-form metrics (ADR, recent K/D, win rate, flash assists, sample size).
     - Prefers `lifetime` for lifetime metrics (opening duels, trade kills, clutch %, consistency, utility).
     Preserves None when missing; marks stale when age >= 14 days or freshness == 'STALE'.
     """
-    rows = db.scalars(
-        select(PlayerStatSnapshot)
-        .where(PlayerStatSnapshot.player_id == player_id)
-        .order_by(PlayerStatSnapshot.captured_at.desc())
-    ).all()
+    rows = (
+        prefetched_rows
+        if prefetched_rows is not None
+        else db.scalars(
+            select(PlayerStatSnapshot)
+            .where(PlayerStatSnapshot.player_id == player_id)
+            .order_by(PlayerStatSnapshot.captured_at.desc())
+        ).all()
+    )
     recent_snap = next((r for r in rows if r.scope == "recent" and r.freshness != "STALE"), None) or next(
         (r for r in rows if r.scope == "recent"), None
     )
@@ -283,7 +295,11 @@ def select_effective_player_stats(db: Session, player_id: str) -> dict:
     }
 
 
-def build_player_input(db: Session, cp: CommunityPlayer) -> tuple[PlayerInput, dict]:
+def build_player_input(
+    db: Session,
+    cp: CommunityPlayer,
+    prefetched_stat_rows: list[PlayerStatSnapshot] | None = None,
+) -> tuple[PlayerInput, dict]:
     """Shared normalized PlayerInput builder used identically by Registry and Optimizer (ignores manual_rating)."""
     p = cp.player
     map_ratings: dict[str, float] = {}
@@ -292,7 +308,7 @@ def build_player_input(db: Session, cp: CommunityPlayer) -> tuple[PlayerInput, d
             map_ratings = json.loads(cp.map_ratings_json)
         except json.JSONDecodeError:
             map_ratings = {}
-    eff = select_effective_player_stats(db, p.id)
+    eff = select_effective_player_stats(db, p.id, prefetched_rows=prefetched_stat_rows)
     eff["aim_rating"] = eff["aim_rating"] if eff["aim_rating"] is not None else cp.aim_rating
     eff["utility_rating"] = eff["utility_rating"] if eff["utility_rating"] is not None else cp.utility_rating
     eff["positioning_rating"] = (
@@ -340,6 +356,37 @@ def build_player_input(db: Session, cp: CommunityPlayer) -> tuple[PlayerInput, d
     return pin, eff
 
 
+def _build_trust_summary(
+    watch: WatchlistEntry | None,
+    cw_sig: TrustSignal | None,
+    cw_snap: ProviderSnapshot | None,
+) -> TrustSummaryOut | None:
+    if not watch and not cw_sig and not cw_snap:
+        return None
+
+    cw_status = cw_sig.status if cw_sig else (cw_snap.status if cw_snap else None)
+    cw_summary = cw_sig.summary if cw_sig else (cw_snap.summary_text if cw_snap else None)
+    payload_raw = cw_sig.payload_json if cw_sig else (cw_snap.payload_json if cw_snap else None)
+    risk_level = None
+    rep_score = None
+    if payload_raw:
+        try:
+            pdata = json.loads(payload_raw)
+            risk_level = pdata.get("risk_level")
+            rep_score = pdata.get("reputation_score")
+        except json.JSONDecodeError:
+            pass
+
+    return TrustSummaryOut(
+        cswatch_status=cw_status,
+        cswatch_risk_level=risk_level,
+        cswatch_reputation_score=rep_score,
+        cswatch_summary=cw_summary,
+        watchlist_status=watch.status if watch else None,
+        watchlist_reason=watch.reason if watch else None,
+    )
+
+
 def _trust_summary_for_player(db: Session, community_id: str, player_id: str) -> TrustSummaryOut | None:
     watch = (
         db.scalar(
@@ -375,30 +422,7 @@ def _trust_summary_for_player(db: Session, community_id: str, player_id: str) ->
         .order_by(ProviderSnapshot.fetched_at.desc())
         .limit(1)
     )
-    if not watch and not cw_sig and not cw_snap:
-        return None
-
-    cw_status = cw_sig.status if cw_sig else (cw_snap.status if cw_snap else None)
-    cw_summary = cw_sig.summary if cw_sig else (cw_snap.summary_text if cw_snap else None)
-    payload_raw = cw_sig.payload_json if cw_sig else (cw_snap.payload_json if cw_snap else None)
-    risk_level = None
-    rep_score = None
-    if payload_raw:
-        try:
-            pdata = json.loads(payload_raw)
-            risk_level = pdata.get("risk_level")
-            rep_score = pdata.get("reputation_score")
-        except json.JSONDecodeError:
-            pass
-
-    return TrustSummaryOut(
-        cswatch_status=cw_status,
-        cswatch_risk_level=risk_level,
-        cswatch_reputation_score=rep_score,
-        cswatch_summary=cw_summary,
-        watchlist_status=watch.status if watch else None,
-        watchlist_reason=watch.reason if watch else None,
-    )
+    return _build_trust_summary(watch, cw_sig, cw_snap)
 
 
 def _build_card_for_cp(
@@ -531,64 +555,166 @@ def _match_records_for_player(db: Session, player_id: str) -> list[MatchRecordOu
     ]
 
 
+def to_players_out_batch(db: Session, community_id: str, cps: list[CommunityPlayer]) -> list[PlayerOut]:
+    """Hydrates a list of CommunityPlayer rows in 6 batched IN queries (eliminating N+1 roundtrips)."""
+    if not cps:
+        return []
+
+    player_ids = list({cp.player_id for cp in cps})
+
+    aliases_by_pid: dict[str, list[AliasOut]] = {pid: [] for pid in player_ids}
+    for a in db.scalars(
+        select(PlayerAlias)
+        .where(PlayerAlias.player_id.in_(player_ids))
+        .order_by(PlayerAlias.observed_at.desc())
+    ).all():
+        aliases_by_pid[a.player_id].append(
+            AliasOut(
+                id=a.id,
+                alias_name=a.alias_name,
+                previous_name=a.previous_name,
+                source=a.source,
+                observed_at=a.observed_at,
+            )
+        )
+
+    stat_rows_by_pid: dict[str, list[PlayerStatSnapshot]] = {pid: [] for pid in player_ids}
+    for st in db.scalars(
+        select(PlayerStatSnapshot)
+        .where(PlayerStatSnapshot.player_id.in_(player_ids))
+        .order_by(PlayerStatSnapshot.captured_at.desc())
+    ).all():
+        stat_rows_by_pid[st.player_id].append(st)
+
+    ext_by_pid: dict[str, list[ExternalIdentityOut]] = {pid: [] for pid in player_ids}
+    for r in db.scalars(
+        select(PlayerExternalIdentity).where(PlayerExternalIdentity.player_id.in_(player_ids))
+    ).all():
+        ext_by_pid[r.player_id].append(
+            ExternalIdentityOut(
+                id=r.id,
+                provider=r.provider,
+                external_id=r.external_id,
+                profile_url=r.profile_url,
+                verification_state=r.verification_state,
+                confidence=r.confidence,
+            )
+        )
+
+    snaps_by_pid: dict[str, list[ProviderStatusOut]] = {pid: [] for pid in player_ids}
+    cw_snap_by_pid: dict[str, ProviderSnapshot] = {}
+    seen_prov: set[tuple[str, str]] = set()
+    for row in db.scalars(
+        select(ProviderSnapshot)
+        .where(ProviderSnapshot.player_id.in_(player_ids))
+        .order_by(ProviderSnapshot.fetched_at.desc())
+    ).all():
+        if row.provider == "cswatch" and row.player_id not in cw_snap_by_pid:
+            cw_snap_by_pid[row.player_id] = row
+        k = (row.player_id, row.provider)
+        if k in seen_prov:
+            continue
+        seen_prov.add(k)
+        snaps_by_pid[row.player_id].append(
+            ProviderStatusOut(
+                provider=row.provider,
+                status=row.status,
+                summary=row.summary_text,
+                fetched_at=row.fetched_at,
+            )
+        )
+
+    watch_watching_by_pid: dict[str, WatchlistEntry] = {}
+    watch_any_by_pid: dict[str, WatchlistEntry] = {}
+    for w in db.scalars(
+        select(WatchlistEntry)
+        .where(WatchlistEntry.community_id == community_id, WatchlistEntry.player_id.in_(player_ids))
+        .order_by(WatchlistEntry.updated_at.desc())
+    ).all():
+        if w.status == "WATCHING" and w.player_id not in watch_watching_by_pid:
+            watch_watching_by_pid[w.player_id] = w
+        if w.player_id not in watch_any_by_pid:
+            watch_any_by_pid[w.player_id] = w
+
+    cw_sig_by_pid: dict[str, TrustSignal] = {}
+    for sig in db.scalars(
+        select(TrustSignal)
+        .where(
+            TrustSignal.community_id == community_id,
+            TrustSignal.player_id.in_(player_ids),
+            TrustSignal.provider == "cswatch",
+        )
+        .order_by(TrustSignal.observed_at.desc())
+    ).all():
+        if sig.player_id not in cw_sig_by_pid:
+            cw_sig_by_pid[sig.player_id] = sig
+
+    results: list[PlayerOut] = []
+    for cp in cps:
+        p = cp.player
+        raw_stats = stat_rows_by_pid.get(p.id, [])
+        pin, eff = build_player_input(db, cp, prefetched_stat_rows=raw_stats)
+        norm = normalize_player(pin)
+        stats_list = _sort_stat_rows(raw_stats)
+        card = _build_card_for_cp(cp, norm.normalized_strength, norm.strength_band, stats_list)
+        watch = watch_watching_by_pid.get(p.id) or watch_any_by_pid.get(p.id)
+        cw_sig = cw_sig_by_pid.get(p.id)
+        cw_snap = None if cw_sig else cw_snap_by_pid.get(p.id)
+        results.append(
+            PlayerOut(
+                id=cp.id,
+                player_id=p.id,
+                community_id=cp.community_id,
+                display_name=cp.display_name,
+                steam_id64=p.steam_id64,
+                steam_profile_url=p.steam_profile_url,
+                vanity_name=p.vanity_name,
+                steam_persona_name=p.steam_persona_name,
+                avatar_url=p.avatar_url,
+                identity_status=p.identity_status,
+                last_successful_refresh_at=p.last_successful_refresh_at,
+                last_refresh_attempt_at=p.last_refresh_attempt_at,
+                refresh_status=p.refresh_status,
+                refresh_error=p.refresh_error,
+                profile_visibility=p.profile_visibility,
+                stats_visibility=cp.stats_visibility,
+                manual_rating=cp.manual_rating,
+                premier_rating=cp.premier_rating,
+                premier_source=cp.premier_source,
+                premier_season=cp.premier_season,
+                faceit_elo=cp.faceit_elo,
+                faceit_level=cp.faceit_level,
+                leetify_rating=cp.leetify_rating,
+                aim_rating=eff["aim_rating"],
+                utility_rating=eff["utility_rating"],
+                positioning_rating=eff["positioning_rating"],
+                recent_form=cp.recent_form,
+                primary_role=cp.primary_role,
+                secondary_role=cp.secondary_role,
+                notes=cp.notes,
+                is_seeded=cp.is_seeded,
+                is_archived=cp.is_archived,
+                stats_stale=eff["stats_stale"],
+                data_status=norm.data_status,
+                normalized_strength=norm.normalized_strength,
+                confidence=norm.confidence,
+                strength_band=norm.strength_band,
+                missing_sources=norm.missing_sources,
+                provider_statuses=snaps_by_pid.get(p.id, []),
+                aliases=aliases_by_pid.get(p.id, []),
+                external_identities=ext_by_pid.get(p.id, []),
+                latest_stats=stats_list[0] if stats_list else None,
+                trust_summary=_build_trust_summary(watch, cw_sig, cw_snap),
+                card=card,
+                created_at=cp.created_at,
+                updated_at=cp.updated_at,
+            )
+        )
+    return results
+
+
 def to_player_out(db: Session, cp: CommunityPlayer) -> PlayerOut:
-    p = cp.player
-    pin, eff = build_player_input(db, cp)
-    norm = normalize_player(pin)
-
-    aliases = _aliases_for_player(db, p.id)
-    stats_list = _stats_for_player(db, p.id)
-    ext_ids = _external_identities_for_player(db, p.id)
-    card = _build_card_for_cp(cp, norm.normalized_strength, norm.strength_band, stats_list)
-
-    return PlayerOut(
-        id=cp.id,
-        player_id=p.id,
-        community_id=cp.community_id,
-        display_name=cp.display_name,
-        steam_id64=p.steam_id64,
-        steam_profile_url=p.steam_profile_url,
-        vanity_name=p.vanity_name,
-        steam_persona_name=p.steam_persona_name,
-        avatar_url=p.avatar_url,
-        identity_status=p.identity_status,
-        last_successful_refresh_at=p.last_successful_refresh_at,
-        last_refresh_attempt_at=p.last_refresh_attempt_at,
-        refresh_status=p.refresh_status,
-        refresh_error=p.refresh_error,
-        profile_visibility=p.profile_visibility,
-        stats_visibility=cp.stats_visibility,
-        manual_rating=cp.manual_rating,
-        premier_rating=cp.premier_rating,
-        premier_source=cp.premier_source,
-        premier_season=cp.premier_season,
-        faceit_elo=cp.faceit_elo,
-        faceit_level=cp.faceit_level,
-        leetify_rating=cp.leetify_rating,
-        aim_rating=eff["aim_rating"],
-        utility_rating=eff["utility_rating"],
-        positioning_rating=eff["positioning_rating"],
-        recent_form=cp.recent_form,
-        primary_role=cp.primary_role,
-        secondary_role=cp.secondary_role,
-        notes=cp.notes,
-        is_seeded=cp.is_seeded,
-        is_archived=cp.is_archived,
-        stats_stale=eff["stats_stale"],
-        data_status=norm.data_status,
-        normalized_strength=norm.normalized_strength,
-        confidence=norm.confidence,
-        strength_band=norm.strength_band,
-        missing_sources=norm.missing_sources,
-        provider_statuses=_latest_snapshots_map(db, p.id),
-        aliases=aliases,
-        external_identities=ext_ids,
-        latest_stats=stats_list[0] if stats_list else None,
-        trust_summary=_trust_summary_for_player(db, cp.community_id, p.id),
-        card=card,
-        created_at=cp.created_at,
-        updated_at=cp.updated_at,
-    )
+    return to_players_out_batch(db, cp.community_id, [cp])[0]
 
 
 def list_players(
@@ -626,7 +752,7 @@ def list_players(
             ):
                 filtered.append(cp)
         rows = filtered
-    out = [to_player_out(db, cp) for cp in rows]
+    out = to_players_out_batch(db, community_id, rows)
     if sort_by == "name":
         out.sort(key=lambda x: x.display_name.lower())
     else:
@@ -675,12 +801,14 @@ async def create_player_with_resolution(
     community_id: str,
     payload: PlayerCreate,
     steam_provider: SteamProvider | None = None,
+    auto_refresh: bool = False,
 ) -> PlayerOut:
     """Resolves vanity URLs via Steam before running canonical duplicate checks and insertion."""
     steam_id64, steam_url, vanity, _status = _resolve_steam_fields(
         payload.steam_id64, payload.steam_profile_url
     )
     resolved_payload = payload
+    created: PlayerOut
     if not steam_id64 and vanity:
         steam = steam_provider or SteamProvider()
         resolved_sid, van_status = await steam.resolve_vanity_url(vanity)
@@ -696,12 +824,29 @@ async def create_player_with_resolution(
             cp.player.vanity_name = vanity
             cp.player.identity_status = "STEAM_RESOLVED"
             db.commit()
-            return to_player_out(db, cp)
-        raise HTTPException(
-            status_code=422,
-            detail=f"Vanity URL '{vanity}' could not be resolved to a SteamID64 ({van_status}).",
-        )
-    return create_player(db, community_id, resolved_payload)
+            created = to_player_out(db, cp)
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Vanity URL '{vanity}' could not be resolved to a SteamID64 ({van_status}).",
+            )
+    else:
+        created = create_player(db, community_id, resolved_payload)
+
+    if auto_refresh and created.steam_id64:
+        try:
+            refreshed = await refresh_player_profile(
+                db,
+                community_id,
+                created.id,
+                force=False,
+                steam_provider=steam_provider,
+            )
+            return refreshed.profile.player
+        except Exception:
+            # Never fail player saving if external providers time out
+            return created
+    return created
 
 
 def create_player(db: Session, community_id: str, payload: PlayerCreate, is_seeded: bool = False) -> PlayerOut:
@@ -1097,9 +1242,63 @@ async def refresh_player_profile(
 
         sid = player.steam_id64
 
+        import asyncio as _asyncio
+
+        need_steam = want_steam and not _should_skip("steam_profile", "steam")
+        need_faceit = want_faceit and not _should_skip("faceit", "faceit")
+        need_leetify = want_leetify and not _should_skip("leetify", "leetify")
+        need_cswatch = want_cswatch and not _should_skip("cswatch", "cswatch")
+
+        async def _fetch_steam_task():
+            try:
+                if steam_provider is None:
+                    await throttle_provider("steam")
+                sums, bans = await _asyncio.gather(
+                    steam.fetch_summaries([sid]),
+                    steam.fetch_bans([sid]),
+                )
+                return sums.get(sid), bans.get(sid), None
+            except Exception as exc:
+                return None, None, exc
+
+        async def _fetch_faceit_task():
+            try:
+                if faceit_provider is None and faceit.is_configured:
+                    await throttle_provider("faceit")
+                return await faceit.fetch_by_steam_id64(sid), None
+            except Exception as exc:
+                return None, exc
+
+        async def _fetch_leetify_task():
+            try:
+                if leetify_provider is None:
+                    await throttle_provider("leetify")
+                return await leetify.fetch_by_steam_id64(sid), None
+            except Exception as exc:
+                return None, exc
+
+        async def _fetch_cswatch_task():
+            try:
+                if cswatch_provider is None:
+                    await throttle_provider("cswatch")
+                cw = cswatch_provider or CSWatchProvider()
+                return await cw.fetch_player(sid), None
+            except Exception as exc:
+                return None, exc
+
+        async def _noop():
+            return None
+
+        steam_bundle, faceit_bundle, leetify_bundle, cswatch_bundle = await _asyncio.gather(
+            _fetch_steam_task() if need_steam else _noop(),
+            _fetch_faceit_task() if need_faceit else _noop(),
+            _fetch_leetify_task() if need_leetify else _noop(),
+            _fetch_cswatch_task() if need_cswatch else _noop(),
+        )
+
         # 1. Steam profile & official bans
         if want_steam:
-            if _should_skip("steam_profile", "steam"):
+            if not need_steam:
                 snap = latest_map["steam_profile"]
                 prov_results.append(
                     ProviderRefreshResultOut(
@@ -1111,13 +1310,18 @@ async def refresh_player_profile(
                     )
                 )
             else:
-                try:
-                    if steam_provider is None:
-                        await throttle_provider("steam")
-                    summaries = await steam.fetch_summaries([sid])
-                    bans = await steam.fetch_bans([sid])
-                    s_res = summaries.get(sid)
-                    b_res = bans.get(sid)
+                s_res, b_res, steam_exc = steam_bundle
+                if steam_exc is not None:
+                    prov_results.append(
+                        ProviderRefreshResultOut(
+                            provider="steam_profile",
+                            status="FAILED",
+                            summary=f"Steam refresh error: {steam_exc}",
+                            cache_hit=False,
+                            fetched_at=now,
+                        )
+                    )
+                else:
                     if s_res:
                         _add_provider_snapshot(
                             db,
@@ -1178,20 +1382,10 @@ async def refresh_player_profile(
                                 fetched_at=now,
                             )
                         )
-                except Exception as exc:
-                    prov_results.append(
-                        ProviderRefreshResultOut(
-                            provider="steam_profile",
-                            status="FAILED",
-                            summary=f"Steam refresh error: {exc}",
-                            cache_hit=False,
-                            fetched_at=now,
-                        )
-                    )
 
         # 2. FACEIT Data API v4
         if want_faceit:
-            if _should_skip("faceit", "faceit"):
+            if not need_faceit:
                 snap = latest_map["faceit"]
                 prov_results.append(
                     ProviderRefreshResultOut(
@@ -1203,10 +1397,18 @@ async def refresh_player_profile(
                     )
                 )
             else:
-                try:
-                    if faceit_provider is None and faceit.is_configured:
-                        await throttle_provider("faceit")
-                    f_res = await faceit.fetch_by_steam_id64(sid)
+                f_res, faceit_exc = faceit_bundle
+                if faceit_exc is not None:
+                    prov_results.append(
+                        ProviderRefreshResultOut(
+                            provider="faceit",
+                            status="FAILED",
+                            summary=f"FACEIT refresh error: {faceit_exc}",
+                            cache_hit=False,
+                            fetched_at=now,
+                        )
+                    )
+                else:
                     _add_provider_snapshot(
                         db,
                         player_id=player.id,
@@ -1254,20 +1456,10 @@ async def refresh_player_profile(
                             fetched_at=now,
                         )
                     )
-                except Exception as exc:
-                    prov_results.append(
-                        ProviderRefreshResultOut(
-                            provider="faceit",
-                            status="FAILED",
-                            summary=f"FACEIT refresh error: {exc}",
-                            cache_hit=False,
-                            fetched_at=now,
-                        )
-                    )
 
         # 3. Leetify Public CS API v3
         if want_leetify:
-            if _should_skip("leetify", "leetify"):
+            if not need_leetify:
                 snap = latest_map["leetify"]
                 prov_results.append(
                     ProviderRefreshResultOut(
@@ -1279,10 +1471,18 @@ async def refresh_player_profile(
                     )
                 )
             else:
-                try:
-                    if leetify_provider is None:
-                        await throttle_provider("leetify")
-                    l_res = await leetify.fetch_by_steam_id64(sid)
+                l_res, leetify_exc = leetify_bundle
+                if leetify_exc is not None:
+                    prov_results.append(
+                        ProviderRefreshResultOut(
+                            provider="leetify",
+                            status="FAILED",
+                            summary=f"Leetify refresh error: {leetify_exc}",
+                            cache_hit=False,
+                            fetched_at=now,
+                        )
+                    )
+                else:
                     _add_provider_snapshot(
                         db,
                         player_id=player.id,
@@ -1378,41 +1578,49 @@ async def refresh_player_profile(
                                     )
                                 )
 
-                        for m in l_res.data.get("recent_matches") or []:
+                        recent_matches = l_res.data.get("recent_matches") or []
+                        candidate_mids = [str(m["external_match_id"]) for m in recent_matches if m.get("external_match_id")]
+                        existing_mids = (
+                            set(
+                                db.scalars(
+                                    select(PlayerMatchRecord.external_match_id).where(
+                                        PlayerMatchRecord.player_id == player.id,
+                                        PlayerMatchRecord.provider == "leetify",
+                                        PlayerMatchRecord.external_match_id.in_(candidate_mids),
+                                    )
+                                ).all()
+                            )
+                            if candidate_mids
+                            else set()
+                        )
+                        for m in recent_matches:
                             ext_mid = m.get("external_match_id")
-                            if not ext_mid:
+                            if not ext_mid or str(ext_mid) in existing_mids:
                                 continue
-                            exists_m = db.scalar(
-                                select(PlayerMatchRecord).where(
-                                    PlayerMatchRecord.player_id == player.id,
-                                    PlayerMatchRecord.provider == "leetify",
-                                    PlayerMatchRecord.external_match_id == ext_mid,
+                            existing_mids.add(str(ext_mid))
+                            played_dt = now
+                            if m.get("played_at"):
+                                try:
+                                    played_dt = datetime.fromisoformat(str(m["played_at"]).replace("Z", "+00:00"))
+                                except ValueError:
+                                    played_dt = now
+                            db.add(
+                                PlayerMatchRecord(
+                                    player_id=player.id,
+                                    provider="leetify",
+                                    external_match_id=ext_mid,
+                                    map_name=m.get("map_name"),
+                                    game_mode=m.get("game_mode"),
+                                    outcome=m.get("outcome"),
+                                    score_text=m.get("score_text"),
+                                    kd_ratio=m.get("kd_ratio"),
+                                    adr=m.get("adr"),
+                                    hs_pct=m.get("hs_pct"),
+                                    leetify_rating=m.get("leetify_rating"),
+                                    source_url=f"https://leetify.com/app/match-details/{ext_mid}",
+                                    played_at=played_dt,
                                 )
                             )
-                            if not exists_m:
-                                played_dt = now
-                                if m.get("played_at"):
-                                    try:
-                                        played_dt = datetime.fromisoformat(str(m["played_at"]).replace("Z", "+00:00"))
-                                    except ValueError:
-                                        played_dt = now
-                                db.add(
-                                    PlayerMatchRecord(
-                                        player_id=player.id,
-                                        provider="leetify",
-                                        external_match_id=ext_mid,
-                                        map_name=m.get("map_name"),
-                                        game_mode=m.get("game_mode"),
-                                        outcome=m.get("outcome"),
-                                        score_text=m.get("score_text"),
-                                        kd_ratio=m.get("kd_ratio"),
-                                        adr=m.get("adr"),
-                                        hs_pct=m.get("hs_pct"),
-                                        leetify_rating=m.get("leetify_rating"),
-                                        source_url=f"https://leetify.com/app/match-details/{ext_mid}",
-                                        played_at=played_dt,
-                                    )
-                                )
 
                         if player.refresh_status != "OK":
                             player.last_successful_refresh_at = now
@@ -1427,20 +1635,10 @@ async def refresh_player_profile(
                             fetched_at=now,
                         )
                     )
-                except Exception as exc:
-                    prov_results.append(
-                        ProviderRefreshResultOut(
-                            provider="leetify",
-                            status="FAILED",
-                            summary=f"Leetify refresh error: {exc}",
-                            cache_hit=False,
-                            fetched_at=now,
-                        )
-                    )
 
         # 4. CSWatch third-party trust & reputation (never alters skill rating)
         if want_cswatch:
-            if _should_skip("cswatch", "cswatch"):
+            if not need_cswatch:
                 snap = latest_map["cswatch"]
                 prov_results.append(
                     ProviderRefreshResultOut(
@@ -1452,11 +1650,18 @@ async def refresh_player_profile(
                     )
                 )
             else:
-                try:
-                    if cswatch_provider is None:
-                        await throttle_provider("cswatch")
-                    cw = cswatch_provider or CSWatchProvider()
-                    cw_res = await cw.fetch_player(sid)
+                cw_res, cw_exc = cswatch_bundle
+                if cw_exc is not None:
+                    prov_results.append(
+                        ProviderRefreshResultOut(
+                            provider="cswatch",
+                            status="FAILED",
+                            summary=f"CSWatch refresh error: {cw_exc}",
+                            cache_hit=False,
+                            fetched_at=now,
+                        )
+                    )
+                else:
                     _add_provider_snapshot(
                         db,
                         player_id=player.id,
@@ -1520,16 +1725,6 @@ async def refresh_player_profile(
                             fetched_at=now,
                         )
                     )
-                except Exception as exc:
-                    prov_results.append(
-                        ProviderRefreshResultOut(
-                            provider="cswatch",
-                            status="FAILED",
-                            summary=f"CSWatch refresh error: {exc}",
-                            cache_hit=False,
-                            fetched_at=now,
-                        )
-                    )
 
         db.commit()
 
@@ -1580,9 +1775,7 @@ async def refresh_all_players(
     community_id: str,
     force: bool = False,
 ) -> dict:
-    """Refreshes active players sequentially with TTL skips, single-flight safety, and error isolation."""
-    import asyncio as _asyncio
-
+    """Refreshes active players with TTL skips, concurrent 4-provider fetches, single-flight safety, and error isolation."""
     cps = db.scalars(
         select(CommunityPlayer)
         .options(joinedload(CommunityPlayer.player))
@@ -1610,8 +1803,6 @@ async def refresh_all_players(
                     "provider_results": [pr.model_dump() for pr in res.provider_results],
                 }
             )
-            if not res.cache_hit and cp.player.steam_id64 and idx < len(cps) - 1:
-                await _asyncio.sleep(0.8)
         except Exception as exc:
             results.append(
                 {
@@ -1831,8 +2022,6 @@ async def run_preflight_for_players(db: Session, community_id: str, community_pl
     - Respects provider TTL caching, timeouts, and rate-limit pacing.
     - Preserves last known stored data if any provider fails.
     """
-    import asyncio as _asyncio
-
     cps = db.scalars(
         select(CommunityPlayer)
         .options(joinedload(CommunityPlayer.player))
@@ -1846,11 +2035,9 @@ async def run_preflight_for_players(db: Session, community_id: str, community_pl
     ordered_cps = [by_id[pid] for pid in community_player_ids if pid in by_id]
 
     out: list[PlayerOut] = []
-    for idx, cp in enumerate(ordered_cps):
+    for cp in ordered_cps:
         res = await refresh_player_profile(db, community_id, cp.id, force=False)
         out.append(res.profile.player)
-        if not res.cache_hit and cp.player.steam_id64 and idx < len(ordered_cps) - 1:
-            await _asyncio.sleep(0.6)
     return out
 
 

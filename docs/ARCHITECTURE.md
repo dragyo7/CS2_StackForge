@@ -87,7 +87,7 @@ Out-of-range upstream values sanitize to `None` (`Unavailable`) rather than clam
 - **API Groups (`/api`, local backend `8001`):**
   - Health/Ops/Registry: `GET /api/health`, `GET /api/metrics/registry`, `GET /api/ops/overview`
   - Vault: `GET/PUT/DELETE /api/settings/credentials*`, `POST /api/settings/credentials/{provider}/validate`
-  - Players/Imports/Cards: `GET/POST/PATCH/DELETE /api/players*`, `GET /api/players/{id}/profile`, `POST /api/players/{id}/refresh`, `POST /api/players/refresh-all`, `GET /api/players/compare`, `PATCH /api/players/{id}/card-settings`, `POST /api/imports/*`, `POST /api/identity/{resolve,confirm}`
+  - Players/Imports/Cards: `GET/POST/PATCH/DELETE /api/players*` (`POST /api/players?auto_refresh=true` resolves + enriches concurrently), `GET /api/players/{id}/profile`, `POST /api/players/{id}/refresh`, `POST /api/players/refresh-all`, `GET /api/players/compare`, `PATCH /api/players/{id}/card-settings`, `POST /api/imports/*`, `POST /api/identity/{resolve,confirm}`
   - Rooms/Standings: `GET/POST /api/rooms*`, `PUT /api/rooms/{id}/roster`, `POST /api/rooms/{id}/{preflight,generate,regenerate,swap-preview,swap,finalize,reopen,played,result}`, `GET /api/standings/community`, `GET /api/lineups/{share_slug}`
   - Trust/Auth: `GET /api/trust/overview`, `POST /api/trust/{players/{id}/check,watchlist,reports,refresh-watched}`, `POST /api/auth/{signup,login,logout}`, `GET /api/auth/me`
 - **Deferred `P3` Architecture:** Optional async `.dem`/`.dem.bz2` replay worker (`ProcessPoolExecutor(max_workers=1)`, `<= 250 MB`, Source2 header check, SHA-256 dedup, SteamID64-only matching) using `Awpy` (`provider="community_demo"`), Steam OpenID, and multi-community RBAC UI remain disabled/deferred until justified.

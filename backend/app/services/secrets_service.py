@@ -144,10 +144,13 @@ def get_credential_status(provider: ProviderKeyName) -> dict:
     env_val = os.getenv(ENV_VAR_MAP[provider])
     if provider in vault and _dpapi_unprotect(vault[provider]):
         val = _dpapi_unprotect(vault[provider])
+        win_mode = sys.platform == "win32"
         return {
             "provider": provider,
             "configured": True,
-            "source": "windows_dpapi_vault" if sys.platform == "win32" else "local_vault",
+            "source": "windows_dpapi_vault" if win_mode else "ephemeral_local_vault",
+            "persistent": win_mode,
+            "env_recommended": not win_mode,
             "masked_hint": _mask_secret(val),
             "env_var": ENV_VAR_MAP[provider],
         }
@@ -156,6 +159,8 @@ def get_credential_status(provider: ProviderKeyName) -> dict:
             "provider": provider,
             "configured": True,
             "source": "environment",
+            "persistent": True,
+            "env_recommended": False,
             "masked_hint": _mask_secret(env_val.strip()),
             "env_var": ENV_VAR_MAP[provider],
         }
@@ -163,6 +168,8 @@ def get_credential_status(provider: ProviderKeyName) -> dict:
         "provider": provider,
         "configured": False,
         "source": "none",
+        "persistent": True,
+        "env_recommended": sys.platform != "win32",
         "masked_hint": None,
         "env_var": ENV_VAR_MAP[provider],
     }

@@ -1,24 +1,38 @@
 from __future__ import annotations
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, inspect, text
 
 from app.database import Base
 
 
 def _existing_columns(conn, table_name: str) -> set[str]:
-    rows = conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
-    return {row[1] for row in rows}
+    insp = inspect(conn)
+    if not insp.has_table(table_name):
+        return set()
+    return {col["name"] for col in insp.get_columns(table_name)}
+
+
+def _dialect_ddl(conn, ddl_type: str) -> str:
+    if conn.dialect.name == "postgresql":
+        if ddl_type == "DATETIME":
+            return "TIMESTAMP WITH TIME ZONE"
+        if "BOOLEAN NOT NULL DEFAULT 1" in ddl_type:
+            return ddl_type.replace("DEFAULT 1", "DEFAULT TRUE")
+        if "BOOLEAN NOT NULL DEFAULT 0" in ddl_type:
+            return ddl_type.replace("DEFAULT 0", "DEFAULT FALSE")
+    return ddl_type
 
 
 def _add_column_if_missing(conn, table: str, column: str, ddl_type: str) -> None:
     cols = _existing_columns(conn, table)
     if cols and column not in cols:
-        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"))
+        ddl = _dialect_ddl(conn, ddl_type)
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
 
 
 def run_migrations(engine: Engine) -> None:
     """
-    Idempotent, backwards-compatible SQLite schema migration runner.
+    Idempotent, backwards-compatible SQLite & PostgreSQL schema migration runner.
     Creates missing tables and safely appends new nullable/defaulted columns
     without dropping or modifying existing player, room, or proposal data.
     """

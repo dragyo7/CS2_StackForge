@@ -15,7 +15,7 @@ import {
   UserCheck,
   UserX,
 } from 'lucide-react';
-import { api, ApiError } from '../api';
+import { api, ApiError, parseSteamInput } from '../api';
 import type { BulkImportResponse, Player, RoleType } from '../types';
 import { ROLES } from '../types';
 import { CommunityImportPanel } from './CommunityImportPanel';
@@ -90,15 +90,13 @@ export const PlayerRegistryView: React.FC<Props> = ({
     setBusy(true);
     setFormError(null);
     try {
-      const trimmedSteam = steamInput.trim();
-      const isRawId = /^7656119\d{10}$/.test(trimmedSteam);
-      const isUrl = trimmedSteam.includes('steamcommunity.com');
+      const { trimmed: trimmedSteam, steamId64, profileUrl } = parseSteamInput(steamInput);
 
       if (editing) {
         await api.updatePlayer(editing.id, {
           display_name: displayName.trim(),
-          steam_id64: isRawId ? trimmedSteam : trimmedSteam ? undefined : null,
-          steam_profile_url: isUrl ? trimmedSteam : undefined,
+          steam_id64: steamId64 || (trimmedSteam ? undefined : null),
+          steam_profile_url: profileUrl || undefined,
           premier_rating: premierRating ? Number(premierRating) : undefined,
           clear_premier: !premierRating && editing.premier_rating != null,
           faceit_elo: faceitElo ? Number(faceitElo) : undefined,
@@ -110,16 +108,19 @@ export const PlayerRegistryView: React.FC<Props> = ({
           notes: notes.trim(),
         });
       } else {
-        await api.createPlayer({
-          display_name: displayName.trim(),
-          steam_id64: isRawId ? trimmedSteam : null,
-          steam_profile_url: isUrl ? trimmedSteam : !isRawId && trimmedSteam ? trimmedSteam : null,
-          premier_rating: premierRating ? Number(premierRating) : null,
-          faceit_elo: faceitElo ? Number(faceitElo) : null,
-          leetify_rating: leetifyRating ? Number(leetifyRating) : null,
-          primary_role: primaryRole || null,
-          notes: notes.trim() || null,
-        });
+        await api.createPlayer(
+          {
+            display_name: displayName.trim(),
+            steam_id64: steamId64,
+            steam_profile_url: profileUrl || (!steamId64 && trimmedSteam ? trimmedSteam : null),
+            premier_rating: premierRating ? Number(premierRating) : null,
+            faceit_elo: faceitElo ? Number(faceitElo) : null,
+            leetify_rating: leetifyRating ? Number(leetifyRating) : null,
+            primary_role: primaryRole || null,
+            notes: notes.trim() || null,
+          },
+          Boolean(steamId64 || profileUrl || trimmedSteam),
+        );
       }
       setShowAddForm(false);
       await onRefresh();

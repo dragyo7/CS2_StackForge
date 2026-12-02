@@ -20,7 +20,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
-import { api, ApiError } from '../api';
+import { api, ApiError, parseSteamInput } from '../api';
 import type {
   MatchRoom,
   Player,
@@ -170,19 +170,16 @@ export const MatchRoomView: React.FC<Props> = ({
     setBusy(true);
     setQuickError(null);
     try {
-      const trimmedSteam = quickSteam.trim();
-      const isRawId = /^7656119\d{10}$/.test(trimmedSteam);
-      const isUrl =
-        trimmedSteam.includes('steamcommunity.com') ||
-        trimmedSteam.includes('csstats.gg') ||
-        trimmedSteam.includes('leetify.com') ||
-        trimmedSteam.includes('cswatch.gg');
-      const created = await api.createPlayer({
-        display_name: quickName.trim(),
-        steam_id64: isRawId ? trimmedSteam : null,
-        steam_profile_url: isUrl ? trimmedSteam : null,
-        primary_role: quickRole || null,
-      });
+      const { trimmed: trimmedSteam, steamId64, profileUrl } = parseSteamInput(quickSteam);
+      const created = await api.createPlayer(
+        {
+          display_name: quickName.trim(),
+          steam_id64: steamId64,
+          steam_profile_url: profileUrl || (!steamId64 && trimmedSteam ? trimmedSteam : null),
+          primary_role: quickRole || null,
+        },
+        Boolean(steamId64 || profileUrl || trimmedSteam),
+      );
       await onRefreshPlayers();
       if (selectedIds.length < 10 && !isFinalized) {
         const updated = await api.setRoster(room.id, [...selectedIds, created.id]);
