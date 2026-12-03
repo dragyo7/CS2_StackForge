@@ -43,14 +43,16 @@ export const App: React.FC = () => {
 
   const loadAll = async () => {
     try {
-      const [h, me, ps, rs] = await Promise.all([
-        api.health(),
-        api.authMe(),
-        api.listPlayers(),
-        api.listRooms(),
-      ]);
+      const [h, me] = await Promise.all([api.health(), api.authMe()]);
       setHealth(h);
       setAuth(me);
+      if (me.require_auth && !me.authenticated) {
+        setPlayers([]);
+        setRooms([]);
+        setTab('landing');
+        return;
+      }
+      const [ps, rs] = await Promise.all([api.listPlayers(), api.listRooms()]);
       setPlayers(ps);
       setRooms(rs);
       if (rs.length > 0 && (!activeRoomId || !rs.some((r) => r.id === activeRoomId))) {
@@ -127,10 +129,25 @@ export const App: React.FC = () => {
       // ignore
     }
     setStoredToken(null);
-    setAuth({ authenticated: false, mode: 'local_dev_host', user: null });
+    const nextAuth: AuthState = {
+      authenticated: false,
+      mode: auth.require_auth ? 'auth_required' : 'local_dev_host',
+      runtime_mode: auth.runtime_mode,
+      require_auth: auth.require_auth,
+      bootstrap_needed: auth.bootstrap_needed,
+      user: null,
+    };
+    setAuth(nextAuth);
+    if (auth.require_auth) {
+      setPlayers([]);
+      setRooms([]);
+      setTab('landing');
+    }
   };
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
+  const authGateActive = Boolean(auth.require_auth && !auth.authenticated);
+  const canAdmin = !auth.authenticated ? !auth.require_auth : ['OWNER', 'ADMIN', 'HOST'].includes((auth.user?.role || '').toUpperCase());
 
   return (
     <div className="app-shell">
@@ -150,6 +167,7 @@ export const App: React.FC = () => {
           </div>
         </div>
 
+        {!authGateActive && (
         <nav className="nav-tabs" style={{ flexWrap: 'wrap' }}>
           <button
             className={`nav-tab ${tab === 'dashboard' && !sharedView ? 'active' : ''}`}
@@ -196,25 +214,30 @@ export const App: React.FC = () => {
           >
             <Award size={15} /> Player Cards
           </button>
-          <button
-            className={`nav-tab ${tab === 'trust' && !sharedView ? 'active' : ''}`}
-            onClick={() => {
-              setSharedView(null);
-              setTab('trust');
-            }}
-          >
-            <Shield size={15} /> Trust Watch
-          </button>
-          <button
-            className={`nav-tab ${tab === 'ops' && !sharedView ? 'active' : ''}`}
-            onClick={() => {
-              setSharedView(null);
-              setTab('ops');
-            }}
-          >
-            <Server size={15} /> Ops &amp; Keys
-          </button>
+          {canAdmin && (
+            <>
+              <button
+                className={`nav-tab ${tab === 'trust' && !sharedView ? 'active' : ''}`}
+                onClick={() => {
+                  setSharedView(null);
+                  setTab('trust');
+                }}
+              >
+                <Shield size={15} /> Trust Watch
+              </button>
+              <button
+                className={`nav-tab ${tab === 'ops' && !sharedView ? 'active' : ''}`}
+                onClick={() => {
+                  setSharedView(null);
+                  setTab('ops');
+                }}
+              >
+                <Server size={15} /> Ops &amp; Keys
+              </button>
+            </>
+          )}
         </nav>
+        )}
 
         <div className="topbar-meta">
           {health && (
@@ -268,10 +291,13 @@ export const App: React.FC = () => {
               window.history.replaceState({}, '', '/');
             }}
           />
-        ) : tab === 'landing' ? (
+        ) : tab === 'landing' || authGateActive ? (
           <LandingAuthView
             auth={auth}
-            onAuthChanged={setAuth}
+            onAuthChanged={(next) => {
+              setAuth(next);
+              void loadAll();
+            }}
             onEnterApp={() => setTab('room')}
             onError={setErrorMsg}
           />

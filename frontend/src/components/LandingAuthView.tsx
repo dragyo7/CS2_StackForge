@@ -16,11 +16,12 @@ export const LandingAuthView: React.FC<Props> = ({
   onEnterApp,
   onError,
 }) => {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup'>(auth.bootstrap_needed ? 'signup' : 'login');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const authBlocked = Boolean(auth.require_auth && !auth.authenticated);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,13 +59,19 @@ export const LandingAuthView: React.FC<Props> = ({
               intelligence, transparent 126-partition 5v5 optimization, and evidence-backed player cards in one tactical hub.
             </p>
             <div className="row" style={{ gap: '0.6rem' }}>
-              <button className="btn btn-primary" onClick={onEnterApp}>
-                <Swords size={16} /> Open Match Room <ArrowRight size={15} />
-              </button>
+              {!authBlocked && (
+                <button className="btn btn-primary" onClick={onEnterApp}>
+                  <Swords size={16} /> Open Match Room <ArrowRight size={15} />
+                </button>
+              )}
               <span className="small muted">
                 {auth.authenticated
-                  ? `Signed in as ${auth.user?.username}`
-                  : 'Local-dev host mode active (sign in optional)'}
+                  ? `Signed in as ${auth.user?.username} (${auth.user?.role})`
+                  : auth.require_auth
+                    ? auth.bootstrap_needed
+                      ? 'Hosted mode: create the first Owner account to initialize StackForge.'
+                      : 'Hosted mode: authentication required.'
+                    : 'Local-dev host mode active (sign in optional)'}
               </span>
             </div>
           </div>

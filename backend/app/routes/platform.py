@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import is_auth_required, resolve_runtime_mode
 from app.database import get_db
 from app.models import CommunityPlayer, SpreadsheetImport, WatchlistEntry
 from app.providers.cswatch import CSWatchProvider
@@ -44,11 +46,23 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class RoleUpdateRequest(BaseModel):
+    role: str = Field(..., pattern="^(OWNER|ADMIN|MEMBER|owner|admin|member)$")
+
+
 @router.post("/auth/signup")
-def signup(payload: SignupRequest, db: Session = Depends(get_db)):
+def signup(payload: SignupRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, "auth_signup"),
+        max_calls=8,
+        window_seconds=300,
+        detail="Too many signup requests. Please wait before trying again.",
+    )
     user, token = auth_service.signup_user(db, payload.email, payload.username, payload.password)
+    csrf_token = auth_service.issue_auth_cookies(response, token, request)
     return {
         "token": token,
+        "csrf_token": csrf_token,
         "user": {
             "id": user.id,
             "email": user.email,
@@ -60,11 +74,19 @@ def signup(payload: SignupRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/login")
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, "auth_login"),
+        max_calls=20,
+        window_seconds=300,
+        detail="Too many login attempts from this client. Try again in 5 minutes.",
+    )
     user, token = auth_service.login_user(db, payload.email, payload.password)
+    csrf_token = auth_service.issue_auth_cookies(response, token, request)
     stale_refresh_scheduled = scheduler.schedule_stale_refresh_for_login(user.linked_steam_id64)
     return {
         "token": token,
+        "csrf_token": csrf_token,
         "stale_refresh_scheduled": stale_refresh_scheduled,
         "user": {
             "id": user.id,
@@ -77,20 +99,41 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/logout")
-def logout(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
-    token = authorization.split(" ", 1)[1].strip() if authorization and " " in authorization else None
+def logout(
+    request: Request,
+    response: Response,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    token, src = auth_service.extract_session_token(request=request, authorization=authorization)
+    if src == "cookie" and token:
+        auth_service._enforce_csrf_if_cookie(request, src)
     auth_service.logout_token(db, token)
+    auth_service.clear_auth_cookies(response)
     return {"ok": True}
 
 
 @router.get("/auth/me")
-def me(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
-    user = auth_service.get_optional_user(db, authorization)
+def me(request: Request, authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    user = auth_service.get_optional_user(db, authorization=authorization, request=request)
+    runtime_mode = resolve_runtime_mode()
+    req_auth = is_auth_required()
+    bootstrap_needed = not auth_service.has_any_user(db)
     if not user:
-        return {"authenticated": False, "mode": "local_dev_host", "user": None}
+        return {
+            "authenticated": False,
+            "mode": "auth_required" if req_auth else "local_dev_host",
+            "runtime_mode": runtime_mode,
+            "require_auth": req_auth,
+            "bootstrap_needed": bootstrap_needed,
+            "user": None,
+        }
     return {
         "authenticated": True,
         "mode": "authenticated",
+        "runtime_mode": runtime_mode,
+        "require_auth": req_auth,
+        "bootstrap_needed": bootstrap_needed,
         "user": {
             "id": user.id,
             "email": user.email,
@@ -98,6 +141,30 @@ def me(authorization: str | None = Header(default=None), db: Session = Depends(g
             "role": user.role,
             "linked_steam_id64": user.linked_steam_id64,
         },
+    }
+
+
+@router.get("/auth/users")
+def list_users(
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    return {"users": auth_service.list_users_for_admin(db)}
+
+
+@router.patch("/auth/users/{user_id}/role")
+def update_role(
+    user_id: str,
+    payload: RoleUpdateRequest,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    updated = auth_service.update_user_role(db, user_id, payload.role, actor=admin)
+    return {
+        "id": updated.id,
+        "email": updated.email,
+        "username": updated.username,
+        "role": updated.role,
     }
 
 
@@ -119,7 +186,11 @@ class ConfirmIdentityLinkRequest(BaseModel):
 
 
 @router.post("/identity/resolve")
-async def resolve_identity(payload: ResolveIdentityRequest, db: Session = Depends(get_db)):
+async def resolve_identity(
+    payload: ResolveIdentityRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return await identity_resolver.resolve_identifier(
         db, comm.id, payload.query, discover_providers=payload.discover_providers
@@ -127,7 +198,11 @@ async def resolve_identity(payload: ResolveIdentityRequest, db: Session = Depend
 
 
 @router.post("/identity/confirm")
-def confirm_identity(payload: ConfirmIdentityLinkRequest, db: Session = Depends(get_db)):
+def confirm_identity(
+    payload: ConfirmIdentityLinkRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return identity_resolver.confirm_identity_link(
         db,
@@ -152,7 +227,11 @@ class GoogleSheetRequest(BaseModel):
 
 
 @router.post("/imports/google-sheet/preview")
-async def preview_google_sheet(payload: GoogleSheetRequest, db: Session = Depends(get_db)):
+async def preview_google_sheet(
+    payload: GoogleSheetRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     csv_text, export_url = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
@@ -170,7 +249,11 @@ async def preview_google_sheet(payload: GoogleSheetRequest, db: Session = Depend
 
 
 @router.post("/imports/google-sheet/commit")
-async def commit_google_sheet(payload: GoogleSheetRequest, db: Session = Depends(get_db)):
+async def commit_google_sheet(
+    payload: GoogleSheetRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     csv_text, _ = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
@@ -193,6 +276,7 @@ async def preview_file_import(
     file: UploadFile = File(...),
     mapping_json: str | None = Form(default=None),
     default_rating: float = Form(default=55.0),
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
@@ -216,6 +300,7 @@ async def commit_file_import(
     mapping_json: str | None = Form(default=None),
     overwrite_manual: bool = Form(default=False),
     default_rating: float = Form(default=55.0),
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
@@ -245,13 +330,21 @@ async def commit_file_import(
 
 
 @router.get("/imports/history")
-def import_history(db: Session = Depends(get_db)):
+def import_history(
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return import_service.list_import_history(db, comm.id)
 
 
 @router.post("/imports/{import_id}/sync")
-async def sync_import(import_id: str, overwrite_manual: bool = False, db: Session = Depends(get_db)):
+async def sync_import(
+    import_id: str,
+    overwrite_manual: bool = False,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     job = db.scalar(
         select(SpreadsheetImport).where(
@@ -310,19 +403,30 @@ class TrustReportRequest(BaseModel):
 
 
 @router.get("/trust/overview")
-def trust_overview(db: Session = Depends(get_db)):
+def trust_overview(
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return trust_service.get_trust_overview(db, comm.id)
 
 
 @router.post("/trust/players/{player_id}/check")
-async def run_trust_check(player_id: str, db: Session = Depends(get_db)):
+async def run_trust_check(
+    player_id: str,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return await trust_service.run_trust_check_for_player(db, comm.id, player_id)
 
 
 @router.post("/trust/watchlist")
-def add_watchlist(payload: WatchlistAddRequest, db: Session = Depends(get_db)):
+def add_watchlist(
+    payload: WatchlistAddRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return trust_service.add_watchlist_entry(
         db, comm.id, payload.community_player_id, payload.reason, payload.source_url
@@ -330,7 +434,12 @@ def add_watchlist(payload: WatchlistAddRequest, db: Session = Depends(get_db)):
 
 
 @router.patch("/trust/watchlist/{entry_id}")
-def review_watchlist(entry_id: str, payload: WatchlistReviewRequest, db: Session = Depends(get_db)):
+def review_watchlist(
+    entry_id: str,
+    payload: WatchlistReviewRequest,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return trust_service.review_watchlist_entry(
         db, comm.id, entry_id, payload.status, payload.review_note, payload.reviewed_by
@@ -338,7 +447,11 @@ def review_watchlist(entry_id: str, payload: WatchlistReviewRequest, db: Session
 
 
 @router.post("/trust/reports")
-def add_trust_report(payload: TrustReportRequest, db: Session = Depends(get_db)):
+def add_trust_report(
+    payload: TrustReportRequest,
+    _member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return trust_service.add_community_trust_report(
         db, comm.id, payload.community_player_id, payload.summary, payload.source_url, payload.category
@@ -346,7 +459,17 @@ def add_trust_report(payload: TrustReportRequest, db: Session = Depends(get_db))
 
 
 @router.post("/trust/refresh-watched")
-async def refresh_watched(db: Session = Depends(get_db)):
+async def refresh_watched(
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"trust_refresh:{admin.id}"),
+        max_calls=10,
+        window_seconds=60,
+        detail="Too many watchlist refresh requests. Try again shortly.",
+    )
     comm = player_service.get_or_create_default_community(db)
     entries = db.scalars(
         select(WatchlistEntry).where(
@@ -382,27 +505,42 @@ class CredentialValidateRequest(BaseModel):
 
 
 @router.get("/metrics/registry")
-def metrics_registry():
+def metrics_registry(_member: auth_service.Principal = Depends(auth_service.require_member)):
     return {"metrics": metric_registry.get_canonical_metric_registry()}
 
 
 @router.get("/ops/overview")
-def operational_overview(db: Session = Depends(get_db)):
+def operational_overview(
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
     comm = player_service.get_or_create_default_community(db)
     return ops_service.get_operational_overview(db, comm.id)
 
 
 @router.get("/settings/credentials")
-def list_credentials():
+def list_credentials(_admin: auth_service.Principal = Depends(auth_service.require_admin)):
     return {
         "keyless_mode_supported": True,
-        "storage_backend": "windows_dpapi_vault" if __import__("sys").platform == "win32" else "local_vault",
+        "storage_backend": "windows_dpapi_vault" if sys.platform == "win32" else "ephemeral_local_vault",
+        "runtime_mode": resolve_runtime_mode(),
         "credentials": secrets_service.list_credentials_status(),
     }
 
 
 @router.put("/settings/credentials/{provider}")
-async def save_credential(provider: str, payload: CredentialSaveRequest):
+async def save_credential(
+    provider: str,
+    payload: CredentialSaveRequest,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"creds:{admin.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many credential updates. Try again in a minute.",
+    )
     if provider not in ("steam", "faceit", "leetify"):
         raise HTTPException(status_code=404, detail="Unsupported credential provider.")
     try:
@@ -417,7 +555,18 @@ async def save_credential(provider: str, payload: CredentialSaveRequest):
 
 
 @router.post("/settings/credentials/{provider}/validate")
-async def validate_credential(provider: str, payload: CredentialValidateRequest | None = None):
+async def validate_credential(
+    provider: str,
+    request: Request,
+    payload: CredentialValidateRequest | None = None,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"creds_validate:{admin.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many credential validation attempts. Try again in a minute.",
+    )
     if provider not in ("steam", "faceit", "leetify"):
         raise HTTPException(status_code=404, detail="Unsupported credential provider.")
     candidate = payload.api_key if payload else None
@@ -425,7 +574,10 @@ async def validate_credential(provider: str, payload: CredentialValidateRequest 
 
 
 @router.delete("/settings/credentials/{provider}")
-def delete_credential(provider: str):
+def delete_credential(
+    provider: str,
+    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+):
     if provider not in ("steam", "faceit", "leetify"):
         raise HTTPException(status_code=404, detail="Unsupported credential provider.")
     return {"credential": secrets_service.delete_secret(provider)}  # type: ignore[arg-type]

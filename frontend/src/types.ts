@@ -39,6 +39,9 @@ export interface MatchRecord {
 export interface AuthState {
   authenticated: boolean;
   mode: string;
+  runtime_mode?: string;
+  require_auth?: boolean;
+  bootstrap_needed?: boolean;
   user: {
     id: string;
     email: string;

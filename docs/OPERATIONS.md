@@ -11,20 +11,31 @@
 
 ---
 
-## 2. Free Cloud Deployment (Render Web Service + Neon PostgreSQL)
+## 2. Runtime Modes & Free Cloud Deployment (Render + Neon PostgreSQL)
 
-StackForge includes [Dockerfile](file:///d:/CS2_StackForge/Dockerfile), [.dockerignore](file:///d:/CS2_StackForge/.dockerignore), [render.yaml](file:///d:/CS2_StackForge/render.yaml), and [backend/.env.example](file:///d:/CS2_StackForge/backend/.env.example) for single-service free hosting:
+### Runtime Modes (`STACKFORGE_RUNTIME_MODE`)
+- **`LOCAL` (Default on Windows):** Uses local `backend/stackforge.db` (SQLite), Windows DPAPI vault, local `asyncio` scheduler (`scheduler: active`), and `local_dev_host` convenience unless `STACKFORGE_REQUIRE_AUTH=1`.
+- **`HOSTED_FREE` (Default on Render):** Requires external PostgreSQL (`DATABASE_URL`), enforces authentication & RBAC on all private/mutation routes (`auth_required: true`), disables continuous background scheduler loops (`disabled_in_hosted_free`) in favor of request-driven TTL refreshes, and uses environment variables for secrets.
 
-- **Why Render + External Neon Free Postgres:** Render Free Web Services (`750 hrs/mo`, sleeps after `15m` idle) use an **ephemeral filesystem** (SQLite wipes on restart/sleep), and Render's free PostgreSQL tier **expires after 30 days**. Pairing Render's Docker Web Service with **Neon Free PostgreSQL** (`1 GB`, auto-wakes from scale-to-zero without 30-day deletion or Supabase's 7-day hard pause) keeps player stats, match rooms, and community standings persistent at \$0/month.
-- **How it works cleanly:**
-  1. Multi-stage `Dockerfile` builds `frontend/dist` (`npm run build`) and installs `backend/requirements.txt` on `python:3.12.10-slim`.
-  2. `backend/app/main.py` detects `frontend/dist` and serves both `/api/*` and the React SPA from one port (`$PORT`), eliminating cross-origin cookie/CORS setup.
+### Render Free + Neon Free Limits & Setup
+- **Verified Platform Quotas (Dec 2026):**
+  - **Render Free Web Service:** `750` workspace instance hours/month, **ephemeral disk** (resets on deploy/sleep), spins down after `15` minutes of inactivity (~50s–60s cold start). Render Free PostgreSQL expires after **30 days**.
+  - **Neon Free PostgreSQL:** `1 GB` project storage, `100 CU-hours/month`, up to `2 CU` compute; scales to zero after `5` minutes of inactivity and auto-wakes on next query without 30-day deletion.
+- **How StackForge runs on Render + Neon (`Dockerfile` + `render.yaml`):**
+  1. Multi-stage [Dockerfile](file:///d:/CS2_StackForge/Dockerfile) builds `frontend/dist` (`npm run build`) and installs `backend/requirements.txt` on `python:3.12.10-slim`.
+  2. `backend/app/main.py` serves both `/api/*` and built `frontend/dist` SPA on `$PORT` (`0.0.0.0`).
   3. `config.py` & `database.py` normalize `postgres://` / `postgresql://` URIs to `postgresql+psycopg://` with `pool_pre_ping=True`, and `migrations.py` runs dialect-safe schema creation on startup.
+- **Migrating Existing Local 16-Player SQLite DB → Neon PostgreSQL:**
+  Run the tested transactional exporter before opening the hosted URL:
+  ```powershell
+  cd D:\CS2_StackForge\backend
+  .\.venv\Scripts\python.exe -m app.migrate_db --source sqlite:///./stackforge.db --target "postgresql://<NEON_URI>?sslmode=require"
+  ```
 - **Render Deploy Steps:**
-  1. Create a free PostgreSQL database on Neon (`https://neon.tech`) and copy its `postgresql://...` URI.
-  2. In Render Dashboard, choose **New -> Blueprint** (or **Web Service -> Docker**) pointing to the GitHub repo ([render.yaml](file:///d:/CS2_StackForge/render.yaml)).
-  3. Set `DATABASE_URL` in Render Environment Variables to the Neon URI (plus optional `STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`).
-  4. Wait for `/api/health` (`status: "ok"`, `frontend_bundle: "mounted"`).
+  1. Create a free PostgreSQL database on Neon (`https://neon.tech`) and copy its pooled `postgresql://...` URI.
+  2. Export your local 16-player DB cleanly with `python -m app.migrate_db ...` (optional).
+  3. In Render Dashboard, choose **New -> Blueprint** pointing to the GitHub repo ([render.yaml](file:///d:/CS2_StackForge/render.yaml)).
+  4. Set `DATABASE_URL` (and optional `STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) in Render Environment Variables, then wait for `/api/health` (`status: "ok"`, `runtime_mode: "HOSTED_FREE"`, `frontend_bundle: "mounted"`). The very first user who signs up via the UI becomes community `OWNER`; subsequent signups default to `MEMBER`.
 
 ---
 

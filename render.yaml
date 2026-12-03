@@ -6,6 +6,8 @@ services:
     region: frankfurt
     healthCheckPath: /api/health
     envVars:
+      - key: STACKFORGE_RUNTIME_MODE
+        value: HOSTED_FREE
       # REQUIRED for persistent hosted data (Render free disk is ephemeral & Render free Postgres expires in 30 days).
       # Recommended free persistent DB: Neon PostgreSQL (https://neon.tech) connection string (`postgresql://...`).
       - key: DATABASE_URL

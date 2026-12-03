@@ -35,6 +35,41 @@ def normalize_database_url(raw_url: str) -> str:
     return url
 
 
+def resolve_runtime_mode() -> str:
+    """
+    Explicit runtime operating mode:
+    - LOCAL: Windows desktop / local SQLite + background asyncio scheduler + optional local_dev_host convenience
+    - HOSTED_FREE: Hosted web deployment (e.g. Render + Neon) with mandatory external PostgreSQL, mandatory auth, request-driven TTL refresh
+    """
+    explicit = (os.getenv("STACKFORGE_RUNTIME_MODE") or "").strip().upper()
+    if explicit in ("LOCAL", "HOSTED_FREE"):
+        return explicit
+    if (os.getenv("RENDER") or "").strip().lower() == "true" or (os.getenv("RENDER_EXTERNAL_URL") or "").strip():
+        return "HOSTED_FREE"
+    return "LOCAL"
+
+
+def is_auth_required() -> bool:
+    if resolve_runtime_mode() == "HOSTED_FREE":
+        return True
+    raw = (os.getenv("STACKFORGE_REQUIRE_AUTH") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def get_database_url() -> str:
+    return normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///./stackforge.db"))
+
+
+def validate_runtime_configuration(database_url: str | None = None) -> None:
+    mode = resolve_runtime_mode()
+    db_url = normalize_database_url(database_url or get_database_url())
+    if mode == "HOSTED_FREE" and db_url.startswith("sqlite") and os.getenv("STACKFORGE_ALLOW_EPHEMERAL_SQLITE") != "1":
+        raise RuntimeError(
+            "HOSTED_FREE runtime mode requires persistent external PostgreSQL DATABASE_URL (e.g., Neon); "
+            "ephemeral container SQLite is blocked."
+        )
+
+
 def _default_cors_origins() -> list[str]:
     base = [
         o.strip()
@@ -51,7 +86,8 @@ def _default_cors_origins() -> list[str]:
 
 
 class Settings(BaseModel):
-    database_url: str = normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///./stackforge.db"))
+    runtime_mode: str = resolve_runtime_mode()
+    database_url: str = get_database_url()
     cors_origins: list[str] = _default_cors_origins()
     steam_api_key: str | None = os.getenv("STEAM_API_KEY") or None
     faceit_api_key: str | None = os.getenv("FACEIT_API_KEY") or None

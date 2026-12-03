@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import Engine, inspect, text
 
+import app.models  # noqa: F401 - ensure all ORM tables register on Base.metadata before create_all
 from app.database import Base
 
 

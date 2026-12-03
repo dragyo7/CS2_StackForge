@@ -317,3 +317,132 @@ def test_spa_bundle_serving_and_api_404_isolation(tmp_path: Path):
         finally:
             os.environ.pop("STACKFORGE_FRONTEND_DIST", None)
             importlib.reload(app_main)
+
+
+@pytest.mark.anyio
+async def test_p2_provider_resilience_single_flight_and_global_throttle(tmp_path: Path):
+    """Verifies timeout, malformed JSON, 429 Retry-After, partial failure, single-flight dedup, and canonical identity."""
+    engine, SessionLocal = _temp_session_factory(tmp_path)
+    refresh_coordinator._in_flight.clear()
+    refresh_coordinator._last_call_at.clear()
+
+    import httpx
+
+    from app.providers.external import LeetifyProvider
+
+    try:
+        # 1. Leetify Retry-After > 5s fails fast without blocking, plus timeout & malformed JSON isolation
+        lt = LeetifyProvider(timeout=1.0)
+        req = httpx.Request("GET", "https://api.leetify.com/api/v3/profile")
+        with patch(
+            "httpx.AsyncClient.get",
+            return_value=httpx.Response(429, request=req, headers={"Retry-After": "120"}),
+        ):
+            r_429 = await lt.fetch_by_steam_id64("76561198000077701")
+        assert r_429.status == "RATE_LIMITED"
+        assert r_429.retry_eligible is True
+
+        with patch("httpx.AsyncClient.get", side_effect=httpx.ReadTimeout("timed out")):
+            r_to = await lt.fetch_by_steam_id64("76561198000077701")
+        assert r_to.status == "UNAVAILABLE"
+
+        with patch(
+            "httpx.AsyncClient.get",
+            return_value=httpx.Response(200, request=req, content=b"{not-valid-json"),
+        ):
+            r_bad = await lt.fetch_by_steam_id64("76561198000077701")
+        assert r_bad.status == "UNAVAILABLE"
+
+        # 2. Partial success + single-flight deduplication + adding player never fails on provider failure
+        call_counts = {"steam": 0, "leetify": 0, "cswatch": 0}
+
+        class _SteamOk:
+            is_configured = False
+
+            async def resolve_vanity_url(self, vanity: str):
+                return None, "UNAVAILABLE"
+
+            async def fetch_summaries(self, sids):
+                call_counts["steam"] += 1
+                await asyncio.sleep(0.08)
+                return {
+                    sids[0]: ProviderResult(
+                        provider="steam_profile",
+                        status="OK",
+                        summary="ResilientOne",
+                        data={"persona_name": "ResilientOne"},
+                    )
+                }
+
+            async def fetch_bans(self, sids):
+                return {sids[0]: ProviderResult(provider="steam_bans", status="NOT_CONFIGURED", summary="No key")}
+
+        class _LeetifyBoom:
+            api_key = None
+
+            async def fetch_by_steam_id64(self, sid):
+                call_counts["leetify"] += 1
+                raise RuntimeError("Upstream 502 error")
+
+        class _CSWatchUnknown:
+            async def fetch_player(self, sid):
+                call_counts["cswatch"] += 1
+                return ProviderResult(provider="cswatch", status="UNKNOWN", summary="Unindexed")
+
+        with SessionLocal() as db:
+            comm = player_service.get_or_create_default_community(db)
+            # Duplicate prevention across Steam /profiles/ and csstats.gg/player/
+            p = await player_service.create_player_with_resolution(
+                db,
+                comm.id,
+                PlayerCreate(
+                    display_name="CanonOne",
+                    steam_profile_url="https://csstats.gg/player/76561198000077701",
+                ),
+                steam_provider=_SteamOk(),  # type: ignore[arg-type]
+                auto_refresh=True,
+            )
+            assert p.steam_id64 == "76561198000077701"
+
+            from fastapi import HTTPException
+
+            for alt_url in (
+                "https://steamcommunity.com/profiles/76561198000077701",
+                "https://leetify.com/app/profile/76561198000077701",
+                "https://cswatch.gg/player/76561198000077701",
+            ):
+                with pytest.raises(HTTPException) as exc_info:
+                    await player_service.create_player_with_resolution(
+                        db, comm.id, PlayerCreate(display_name="Dup", steam_profile_url=alt_url)
+                    )
+                assert exc_info.value.status_code == 409
+
+            # Concurrent same-player force refresh deduplicates upstream calls via run_single_flight
+            before_calls = dict(call_counts)
+            res_a, res_b = await asyncio.gather(
+                player_service.refresh_player_profile(
+                    db,
+                    comm.id,
+                    p.id,
+                    force=True,
+                    steam_provider=_SteamOk(),  # type: ignore[arg-type]
+                    leetify_provider=_LeetifyBoom(),  # type: ignore[arg-type]
+                    cswatch_provider=_CSWatchUnknown(),  # type: ignore[arg-type]
+                ),
+                player_service.refresh_player_profile(
+                    db,
+                    comm.id,
+                    p.id,
+                    force=True,
+                    steam_provider=_SteamOk(),  # type: ignore[arg-type]
+                    leetify_provider=_LeetifyBoom(),  # type: ignore[arg-type]
+                    cswatch_provider=_CSWatchUnknown(),  # type: ignore[arg-type]
+                ),
+            )
+            assert (call_counts["steam"] - before_calls["steam"]) == 1
+            assert (call_counts["leetify"] - before_calls["leetify"]) == 1
+            assert res_a.status == "PARTIAL"
+            assert any(r.cache_hit for r in (res_a, res_b))
+    finally:
+        engine.dispose()
+

@@ -49,11 +49,11 @@ def get_operational_overview(db: Session, community_id: str) -> dict:
 
     stale_players: list[dict] = []
     insufficient_players: list[dict] = []
+    hydrated_outs = player_service.to_players_out_batch(db, community_id, cps)
 
-    for cp in cps:
+    for cp, out in zip(cps, hydrated_outs):
         p = cp.player
         last_ok = _to_utc(p.last_successful_refresh_at)
-        out = player_service.to_player_out(db, cp)
         if last_ok is None or last_ok < stale_cutoff:
             stale_players.append(
                 {

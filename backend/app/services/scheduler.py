@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
+from app.config import resolve_runtime_mode
 from app.database import SessionLocal
 from app.models import CommunityPlayer, Player
 from app.services import player_service
@@ -33,6 +34,8 @@ _telemetry: dict[str, object] = {
 def _scheduler_disabled_reason() -> str | None:
     if os.getenv("STACKFORGE_DISABLE_SCHEDULER") == "1":
         return "disabled_by_env"
+    if resolve_runtime_mode() == "HOSTED_FREE":
+        return "disabled_in_hosted_free"
     if "pytest" in sys.modules:
         return "disabled_in_tests"
     return None

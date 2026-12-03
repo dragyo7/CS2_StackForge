@@ -9,7 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import get_settings
+from sqlalchemy import text
+
+from app.config import get_database_url, get_settings, is_auth_required, resolve_runtime_mode, validate_runtime_configuration
 from app.database import SessionLocal, engine
 from app.migrations import run_migrations
 from app.providers.cswatch import CSWatchProvider
@@ -24,6 +26,7 @@ from app.services.player_service import get_or_create_default_community
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_runtime_configuration()
     run_migrations(engine)
     db = SessionLocal()
     try:
@@ -75,8 +78,22 @@ FRONTEND_DIST = _resolve_frontend_dist()
 @app.get("/api/health")
 def health():
     sched = scheduler.get_scheduler_health()
+    mode = resolve_runtime_mode()
+    db_backend = "sqlite" if get_database_url().startswith("sqlite") else "postgresql"
+    db_ok = True
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
     return {
-        "status": "ok",
+        "status": "ok" if db_ok else "degraded",
+        "runtime_mode": mode,
+        "auth_required": is_auth_required(),
+        "database_backend": db_backend,
+        "database_connected": db_ok,
+        "persistence": "external_postgresql" if db_backend == "postgresql" else "local_sqlite",
+        "refresh_strategy": "request_driven_ttl" if mode == "HOSTED_FREE" else "background_and_ttl",
         "providers": {
             "steam": "configured" if SteamProvider().is_configured else "not_configured",
             "faceit": "configured" if FaceitProvider().is_configured else "not_configured",
