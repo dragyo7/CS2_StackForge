@@ -44,6 +44,9 @@ export const App: React.FC = () => {
   const loadAll = async () => {
     try {
       const [h, me] = await Promise.all([api.health(), api.authMe()]);
+      if (!me.authenticated) {
+        setStoredToken(null);
+      }
       setHealth(h);
       setAuth(me);
       if (me.require_auth && !me.authenticated) {
