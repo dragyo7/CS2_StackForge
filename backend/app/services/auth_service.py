@@ -3,15 +3,16 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Header, HTTPException, Request, Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.config import is_auth_required, resolve_runtime_mode
+from app.config import is_auth_required
 from app.database import get_db
 from app.models import User, UserSession
 
@@ -25,6 +26,14 @@ VALID_ROLES = ("OWNER", "ADMIN", "MEMBER")
 
 _LOGIN_ATTEMPTS: dict[str, list[datetime]] = defaultdict(list)
 _ENDPOINT_RATE_BUCKETS: dict[str, list[datetime]] = defaultdict(list)
+_BOOTSTRAP_LOCK = threading.Lock()
+
+
+def _acquire_bootstrap_xact_lock(db: Session) -> None:
+    """Serializes first-owner bootstrap and last-owner demotion checks across Postgres connections."""
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(8842101)"))
 
 
 @dataclass(frozen=True)
@@ -107,26 +116,30 @@ def signup_user(db: Session, email: str, username: str, password: str) -> tuple[
     clean_email = email.strip().lower()
     if len(password) < 8:
         raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
-    if db.scalar(select(User).where(User.email == clean_email)):
-        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    pw_hash = hash_password(password)
 
-    # Bootstrap rule: only the very first user created in an empty database receives OWNER;
-    # all subsequent self-signups receive MEMBER (never ADMIN/OWNER).
-    is_first = not has_any_user(db)
-    assigned_role = "OWNER" if is_first else "MEMBER"
+    with _BOOTSTRAP_LOCK:
+        _acquire_bootstrap_xact_lock(db)
+        if db.scalar(select(User).where(User.email == clean_email)):
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
-    user = User(
-        email=clean_email,
-        username=username.strip(),
-        password_hash=hash_password(password),
-        role=assigned_role,
-    )
-    db.add(user)
-    db.flush()
-    token = _create_session(db, user.id)
-    db.commit()
-    db.refresh(user)
-    return user, token
+        # Bootstrap rule: strictly the first user in an empty database receives OWNER;
+        # serialized lock guarantees concurrent first signups cannot elevate two OWNERs.
+        is_first = not has_any_user(db)
+        assigned_role = "OWNER" if is_first else "MEMBER"
+
+        user = User(
+            email=clean_email,
+            username=username.strip(),
+            password_hash=pw_hash,
+            role=assigned_role,
+        )
+        db.add(user)
+        db.flush()
+        token = _create_session(db, user.id)
+        db.commit()
+        db.refresh(user)
+        return user, token
 
 
 def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
@@ -307,21 +320,23 @@ def update_user_role(db: Session, target_user_id: str, new_role: str, actor: Pri
     if clean_role == "OWNER" and not actor.is_owner:
         raise HTTPException(status_code=403, detail="Only an OWNER can promote another OWNER.")
 
-    target = db.scalar(select(User).where(User.id == target_user_id, User.is_active.is_(True)))
-    if not target:
-        raise HTTPException(status_code=404, detail="User not found.")
+    with _BOOTSTRAP_LOCK:
+        _acquire_bootstrap_xact_lock(db)
+        target = db.scalar(select(User).where(User.id == target_user_id, User.is_active.is_(True)))
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
 
-    if target.role.upper() in ("OWNER", "HOST") and clean_role != "OWNER":
-        owner_count = db.scalar(
-            select(func.count(User.id)).where(User.is_active.is_(True), User.role.in_(["OWNER", "HOST"]))
-        ) or 0
-        if owner_count <= 1:
-            raise HTTPException(status_code=409, detail="Cannot demote the last active OWNER.")
+        if target.role.upper() in ("OWNER", "HOST") and clean_role != "OWNER":
+            owner_count = db.scalar(
+                select(func.count(User.id)).where(User.is_active.is_(True), User.role.in_(["OWNER", "HOST"]))
+            ) or 0
+            if owner_count <= 1:
+                raise HTTPException(status_code=409, detail="Cannot demote the last active OWNER.")
 
-    target.role = clean_role
-    db.commit()
-    db.refresh(target)
-    return target
+        target.role = clean_role
+        db.commit()
+        db.refresh(target)
+        return target
 
 
 def list_users_for_admin(db: Session) -> list[dict]:

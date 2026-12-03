@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import CommunityPlayer, Player, PlayerAlias, PlayerExternalIdentity
+from app.models import CommunityPlayer, Player, PlayerExternalIdentity
 from app.providers.cswatch import CSWatchProvider
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider

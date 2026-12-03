@@ -192,7 +192,7 @@ export const OpsAndSettingsView: React.FC<Props> = ({
 
         <div className="cs2-kpi-grid">
           <div className="cs2-kpi">
-            <span className="small muted">Backend &amp; SQLite</span>
+            <span className="small muted">Backend &amp; Database</span>
             <strong className="mono" style={{ color: ops.database.status === 'ok' ? 'var(--ok)' : 'var(--danger)' }}>
               {ops.backend_status.toUpperCase()} / {ops.database.status.toUpperCase()}
             </strong>

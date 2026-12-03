@@ -264,7 +264,7 @@ class LeetifyProvider:
                 matches_raw: list[dict] = []
                 matches_status = "SKIPPED"
                 if include_matches:
-                    await _asyncio.sleep(0.35)
+                    await _asyncio.sleep(0.05)
                     mresp = None
                     for attempt in range(3):
                         mresp = await client.get(

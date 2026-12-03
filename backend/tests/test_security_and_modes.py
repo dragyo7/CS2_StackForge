@@ -287,3 +287,90 @@ async def test_local_scheduler_shutdown_and_startup_never_duplicates():
         assert len(sched_tasks_after) == 1
         await scheduler.stop_background_scheduler()
         assert scheduler._scheduler_task is None
+
+
+def test_adversarial_concurrent_first_owner_expired_session_and_escalation(hosted_client):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from app.models import UserSession
+
+    client, TestSession = hosted_client
+
+    # 1. Concurrent first-owner signup race: only strictly 1 user can receive OWNER
+    def _do_signup(idx: int):
+        return client.post(
+            "/api/auth/signup",
+            json={
+                "email": f"race{idx}@stackforge.gg",
+                "username": f"RaceUser{idx}",
+                "password": "RacePassword123",
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        resps = list(pool.map(_do_signup, range(5)))
+
+    assert all(r.status_code == 200 for r in resps)
+    roles = [r.json()["user"]["role"] for r in resps]
+    assert roles.count("OWNER") == 1
+    assert roles.count("MEMBER") == 4
+
+    owner_resp = next(r for r in resps if r.json()["user"]["role"] == "OWNER")
+    member_resp = next(r for r in resps if r.json()["user"]["role"] == "MEMBER")
+    owner_hdr = {"Authorization": f"Bearer {owner_resp.json()['token']}"}
+    member_id = member_resp.json()["user"]["id"]
+    member_hdr = {"Authorization": f"Bearer {member_resp.json()['token']}"}
+
+    # 2. ADMIN cannot promote self or another user to OWNER (403)
+    assert (
+        client.patch(
+            f"/api/auth/users/{member_id}/role",
+            json={"role": "ADMIN"},
+            headers=owner_hdr,
+        ).status_code
+        == 200
+    )
+    esc = client.patch(
+        f"/api/auth/users/{member_id}/role",
+        json={"role": "OWNER"},
+        headers=member_hdr,
+    )
+    assert esc.status_code == 403
+
+    # 3. Invalid & expired Bearer sessions return 401
+    assert client.get("/api/players", headers={"Authorization": "Bearer completely_invalid_tok"}).status_code == 401
+    assert client.get("/api/players", headers={"Authorization": "Bearer "}).status_code == 401
+
+    with TestSession() as db:
+        sess = db.scalars(select(UserSession)).first()
+        assert sess is not None
+        sess.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        db.commit()
+
+    # Wait until we test a token we just expired: check all expired tokens fail cleanly
+    with TestSession() as db:
+        for s in db.scalars(select(UserSession)).all():
+            s.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+    assert client.get("/api/players", headers=member_hdr).status_code == 401
+
+    # 4. Cookie CSRF mismatch (wrong token) returns 403
+    with TestClient(app) as c2:
+        lr = c2.post(
+            "/api/auth/login",
+            json={"email": member_resp.json()["user"]["email"], "password": "RacePassword123"},
+        )
+        assert lr.status_code == 200
+        wrong_csrf = c2.post(
+            "/api/rooms",
+            json={"title": "MismatchCSRF"},
+            headers={"X-CSRF-Token": "forged-wrong-csrf-token"},
+        )
+        assert wrong_csrf.status_code == 403
+
+        # 5. Logout revokes cookie session
+        valid_csrf = lr.json()["csrf_token"]
+        lo = c2.post("/api/auth/logout", headers={"X-CSRF-Token": valid_csrf})
+        assert lo.status_code == 200
+        assert c2.get("/api/players").status_code == 401

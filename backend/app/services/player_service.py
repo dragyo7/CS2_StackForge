@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.models import (
-    ActivityEvent,
     AuditEvent,
     Community,
     CommunityPlayer,

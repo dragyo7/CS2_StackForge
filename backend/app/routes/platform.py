@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sys
 from datetime import datetime, timezone
-from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -13,9 +12,6 @@ from sqlalchemy.orm import Session
 from app.config import is_auth_required, resolve_runtime_mode
 from app.database import get_db
 from app.models import CommunityPlayer, SpreadsheetImport, WatchlistEntry
-from app.providers.cswatch import CSWatchProvider
-from app.providers.external import LeetifyProvider
-from app.providers.steam import SteamProvider
 from app.services import (
     auth_service,
     identity_resolver,

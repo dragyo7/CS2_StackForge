@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import CommunityPlayer, MatchResult, MatchRoom, Player, ProviderSnapshot
+from app.models import CommunityPlayer, MatchResult, MatchRoom, ProviderSnapshot
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider
 from app.services import player_service, scheduler, secrets_service

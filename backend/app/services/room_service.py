@@ -16,7 +16,6 @@ from app.models import (
     MatchResult,
     MatchRoom,
     MatchRoomPlayer,
-    PlayerStatSnapshot,
     TeamConstraint,
     TeamGeneration,
 )
@@ -47,7 +46,7 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
-from app.services.player_service import build_player_input, to_player_out, to_players_out_batch
+from app.services.player_service import build_player_input, to_players_out_batch
 
 
 def _load_room(db: Session, community_id: str, room_id: str) -> MatchRoom:

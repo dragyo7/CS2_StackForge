@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import random
 import time
+from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -19,14 +20,14 @@ AUTO_STALE_SECONDS = 24 * 3600  # 24 hours for startup / 24h cycle / login refre
 
 # Minimum spacing between uncached upstream HTTP calls per provider
 PROVIDER_MIN_INTERVAL: dict[str, float] = {
-    "steam": 0.35,
-    "leetify": 0.70,
-    "faceit": 0.40,
-    "cswatch": 2.40,  # <= 25 req/min cap
+    "steam": 0.15,
+    "leetify": 0.30,
+    "faceit": 0.20,
+    "cswatch": 2.40,  # <= 25 req/min sustained cap (small bursts <=6 use 0.18s)
 }
 
-_rate_locks: dict[str, asyncio.Lock] = {}
 _last_call_at: dict[str, float] = {}
+_provider_windows: dict[str, deque[float]] = defaultdict(deque)
 _in_flight: dict[tuple[str, str], asyncio.Future] = {}
 
 
@@ -80,18 +81,35 @@ def is_provider_fresh(fetched_at: datetime | None, provider_key: str, max_age_se
 
 
 async def throttle_provider(provider_key: str, jitter: bool = True) -> None:
-    """Per-provider async spacing limiter with optional small randomized jitter."""
-    lock = _rate_locks.setdefault(provider_key, asyncio.Lock())
-    min_gap = PROVIDER_MIN_INTERVAL.get(provider_key, 0.3)
-    async with lock:
-        now = time.monotonic()
-        prev = _last_call_at.get(provider_key, 0.0)
-        wait_for = (prev + min_gap) - now
-        if wait_for > 0:
-            if jitter:
-                wait_for += random.uniform(0.05, 0.25)
-            await asyncio.sleep(wait_for)
-        _last_call_at[provider_key] = time.monotonic()
+    """
+    Lock-free slot-reserving async pacing limiter per provider.
+    Reserves the next dispatch timestamp atomically on the event loop before sleeping outside
+    any lock, avoiding head-of-line lock starvation while keeping CSWatch <= 25 req/60s.
+    """
+    now = time.monotonic()
+    if provider_key not in _last_call_at:
+        _provider_windows.pop(provider_key, None)
+
+    window = _provider_windows[provider_key]
+    while window and (now - window[0]) > 60.0:
+        window.popleft()
+
+    if provider_key == "cswatch":
+        min_gap = 0.18 if len(window) < 6 else PROVIDER_MIN_INTERVAL["cswatch"]
+    else:
+        min_gap = PROVIDER_MIN_INTERVAL.get(provider_key, 0.2)
+
+    prev = _last_call_at.get(provider_key, 0.0)
+    target = max(now, prev + min_gap)
+    if jitter and target > now:
+        target += random.uniform(0.02, 0.08)
+
+    _last_call_at[provider_key] = target
+    window.append(target)
+
+    wait_for = target - now
+    if wait_for > 0:
+        await asyncio.sleep(wait_for)
 
 
 async def run_single_flight(

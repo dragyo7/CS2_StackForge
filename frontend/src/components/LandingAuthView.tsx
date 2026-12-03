@@ -32,7 +32,7 @@ export const LandingAuthView: React.FC<Props> = ({
           ? await api.authSignup(email, username, password)
           : await api.authLogin(email, password);
       setStoredToken(res.token);
-      onAuthChanged({ authenticated: true, mode: 'authenticated', user: res.user });
+      onAuthChanged({ ...auth, authenticated: true, mode: 'authenticated', bootstrap_needed: false, user: res.user });
       onEnterApp();
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Authentication failed.');

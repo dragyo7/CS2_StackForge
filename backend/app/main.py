@@ -14,7 +14,6 @@ from sqlalchemy import text
 from app.config import get_database_url, get_settings, is_auth_required, resolve_runtime_mode, validate_runtime_configuration
 from app.database import SessionLocal, engine
 from app.migrations import run_migrations
-from app.providers.cswatch import CSWatchProvider
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider
 from app.routes.platform import router as platform_router
