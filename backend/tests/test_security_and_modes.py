@@ -374,3 +374,10 @@ def test_adversarial_concurrent_first_owner_expired_session_and_escalation(hoste
         lo = c2.post("/api/auth/logout", headers={"X-CSRF-Token": valid_csrf})
         assert lo.status_code == 200
         assert c2.get("/api/players").status_code == 401
+
+        # 6. Stale HttpOnly cookie is automatically cleared on /api/auth/me
+        c2.cookies.set(auth_service.SESSION_COOKIE_NAME, "stale-dead-cookie")
+        me_stale = c2.get("/api/auth/me")
+        assert me_stale.status_code == 200
+        assert me_stale.json()["authenticated"] is False
+        assert "stackforge_session=" in me_stale.headers.get("set-cookie", "")

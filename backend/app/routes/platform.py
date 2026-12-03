@@ -110,12 +110,14 @@ def logout(
 
 
 @router.get("/auth/me")
-def me(request: Request, authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+def me(request: Request, response: Response, authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
     user = auth_service.get_optional_user(db, authorization=authorization, request=request)
     runtime_mode = resolve_runtime_mode()
     req_auth = is_auth_required()
     bootstrap_needed = not auth_service.has_any_user(db)
     if not user:
+        if request.cookies.get(auth_service.SESSION_COOKIE_NAME) or request.cookies.get(auth_service.CSRF_COOKIE_NAME):
+            auth_service.clear_auth_cookies(response)
         return {
             "authenticated": False,
             "mode": "auth_required" if req_auth else "local_dev_host",
