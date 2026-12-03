@@ -57,13 +57,28 @@ function Get-PortListenerInfo([int]$Port) {
     }
 }
 
+function Invoke-LocalHttpGet([string]$Uri, [int]$TimeoutMs = 2000) {
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Method = "GET"
+    $req.Proxy = $null
+    $req.Timeout = $TimeoutMs
+    $resp = $req.GetResponse()
+    try {
+        if ([int]$resp.StatusCode -ne 200) { return $null }
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally {
+        $resp.Dispose()
+    }
+}
+
 function Test-StackForgeBackend([int]$Port) {
     try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
-        if ($resp.StatusCode -ne 200) {
+        $body = Invoke-LocalHttpGet -Uri "http://127.0.0.1:$Port/api/health" -TimeoutMs 2000
+        if (-not $body) {
             return $null
         }
-        $json = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+        $json = $body | ConvertFrom-Json -ErrorAction Stop
         if ($json.status -eq "ok" -and $json.map_policy -eq "random_no_picker" -and $null -ne $json.providers) {
             return $json
         }
@@ -75,8 +90,8 @@ function Test-StackForgeBackend([int]$Port) {
 
 function Test-StackForgeFrontend([int]$Port) {
     try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/" -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
-        if ($resp.StatusCode -eq 200 -and $resp.Content -match "StackForge") {
+        $body = Invoke-LocalHttpGet -Uri "http://127.0.0.1:$Port/" -TimeoutMs 2000
+        if ($body -and $body -match "StackForge") {
             return $true
         }
         return $false
