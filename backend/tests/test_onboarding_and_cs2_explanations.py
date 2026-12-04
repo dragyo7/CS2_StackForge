@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +15,6 @@ from app.migrations import run_migrations
 from app.models import Player, PlayerMatchRecord, PlayerStatSnapshot
 from app.optimizer.engine import optimize_teams
 from app.optimizer.normalizer import PlayerInput
-from app.providers.base import ProviderResult
 from app.providers.steam import SteamProvider
 from app.schemas import PlayerCreate
 from app.services import identity_resolver, player_service

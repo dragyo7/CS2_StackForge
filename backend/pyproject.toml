@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "StackForge CS2 5v5 private match organizer and deterministic team balancer"
 requires-python = ">=3.11"
 dependencies = [
+    "cryptography>=43.0.0",
+    "defusedxml>=0.7.1",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "sqlalchemy>=2.0.35",
@@ -17,4 +19,23 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
+    "ruff>=0.11.0",
+    "bandit>=1.8.0",
+    "pip-audit>=2.7.0",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "S"]
+ignore = ["E501", "B008", "S104", "S105", "S106", "S110", "S112", "S311", "S608"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S110"]
+
+[tool.bandit]
+targets = ["app"]
+skips = ["B101", "B104", "B105", "B106", "B110", "B311"]

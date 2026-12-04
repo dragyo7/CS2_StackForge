@@ -15,7 +15,6 @@ from sqlalchemy.pool import StaticPool
 from app.database import get_db
 from app.main import app, health
 from app.migrations import run_migrations
-from app.models import MatchRoom, Player, ProviderSnapshot, TeamGeneration
 from app.optimizer.engine import optimize_teams
 from app.optimizer.normalizer import PlayerInput, normalize_player
 from app.providers.external import LeetifyProvider

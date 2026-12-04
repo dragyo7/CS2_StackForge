@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, request_db_session
 from app.schemas import (
     BulkImportRequest,
     BulkImportResponse,
@@ -26,32 +26,44 @@ def list_players(
     q: str | None = Query(default=None),
     include_archived: bool = Query(default=False),
     sort_by: str = Query(default="strength"),
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return player_service.list_players(db, comm.id, query=q, include_archived=include_archived, sort_by=sort_by)
+    return player_service.list_players(
+        db,
+        comm.id,
+        query=q,
+        include_archived=include_archived,
+        sort_by=sort_by,
+        viewer_is_admin=member.is_admin,
+    )
 
 
 @router.get("/rankings", response_model=list[PlayerOut])
 def player_rankings(
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return player_service.list_players(db, comm.id, sort_by="strength")
+    return player_service.list_players(db, comm.id, sort_by="strength", viewer_is_admin=member.is_admin)
 
 
 @router.post("", response_model=PlayerOut, status_code=201)
 async def create_player(
     payload: PlayerCreate,
+    request: Request,
     auto_refresh: bool = Query(default=False),
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
     return await player_service.create_player_with_resolution(
-        db, comm.id, payload, auto_refresh=auto_refresh
+        None,
+        comm_id,
+        payload,
+        auto_refresh=auto_refresh,
+        session_factory=lambda: request_db_session(request),
     )
 
 
@@ -60,7 +72,6 @@ async def refresh_all(
     request: Request,
     force: bool = Query(default=False),
     admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
         auth_service._client_key(request, f"refresh_all:{admin.id}"),
@@ -68,8 +79,14 @@ async def refresh_all(
         window_seconds=60,
         detail="Too many bulk refresh requests. Wait a moment before retrying.",
     )
-    comm = player_service.get_or_create_default_community(db)
-    return await player_service.refresh_all_players(db, comm.id, force=force)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
+    return await player_service.refresh_all_players(
+        None,
+        comm_id,
+        force=force,
+        session_factory=lambda: request_db_session(request),
+    )
 
 
 @router.post("/{player_id}/archive", response_model=PlayerOut)
@@ -87,21 +104,21 @@ def archive_player(
 def compare_players(
     a: str = Query(...),
     b: str = Query(...),
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return player_service.compare_players(db, comm.id, a, b)
+    return player_service.compare_players(db, comm.id, a, b, viewer_is_admin=member.is_admin)
 
 
 @router.get("/{player_id}/profile", response_model=PlayerProfileOut)
 def get_player_profile(
     player_id: str,
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return player_service.get_player_profile(db, comm.id, player_id)
+    return player_service.get_player_profile(db, comm.id, player_id, viewer_is_admin=member.is_admin)
 
 
 @router.post("/{player_id}/refresh", response_model=RefreshProfileResponse)
@@ -111,7 +128,6 @@ async def refresh_player_profile(
     force: bool = Query(default=False),
     provider: str | None = Query(default=None),
     admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
         auth_service._client_key(request, f"refresh_player:{admin.id}"),
@@ -119,8 +135,16 @@ async def refresh_player_profile(
         window_seconds=60,
         detail="Too many refresh requests. Wait briefly before retrying.",
     )
-    comm = player_service.get_or_create_default_community(db)
-    return await player_service.refresh_player_profile(db, comm.id, player_id, force=force, provider=provider)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
+    return await player_service.refresh_player_profile(
+        None,
+        comm_id,
+        player_id,
+        force=force,
+        provider=provider,
+        session_factory=lambda: request_db_session(request),
+    )
 
 
 @router.post("/{player_id}/stats", response_model=PlayerProfileOut, status_code=201)
@@ -169,11 +193,17 @@ def delete_player(
 @router.post("/bulk-import", response_model=BulkImportResponse)
 async def bulk_import(
     payload: BulkImportRequest,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
-    return await player_service.bulk_import_players(db, comm.id, payload)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
+    return await player_service.bulk_import_players(
+        None,
+        comm_id,
+        payload,
+        session_factory=lambda: request_db_session(request),
+    )
 
 
 @router.post("/seed-demo", response_model=list[PlayerOut])
@@ -188,8 +218,14 @@ def seed_demo(
 @router.post("/{player_id}/preflight", response_model=list[PlayerOut])
 async def preflight_single(
     player_id: str,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
-    return await player_service.run_preflight_for_players(db, comm.id, [player_id])
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
+    return await player_service.run_preflight_for_players(
+        None,
+        comm_id,
+        [player_id],
+        session_factory=lambda: request_db_session(request),
+    )

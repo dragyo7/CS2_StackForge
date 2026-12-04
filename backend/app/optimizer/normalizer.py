@@ -69,7 +69,7 @@ def _piecewise_linear(value: float, anchors: list[tuple[float, float]]) -> float
         return anchors[0][1]
     if value >= anchors[-1][0]:
         return anchors[-1][1]
-    for (x0, y0), (x1, y1) in zip(anchors, anchors[1:]):
+    for (x0, y0), (x1, y1) in zip(anchors, anchors[1:], strict=False):
         if x0 <= value <= x1:
             t = (value - x0) / (x1 - x0)
             return round(y0 + t * (y1 - y0), 3)
@@ -82,7 +82,7 @@ def _inverse_linear(value: float, anchors_desc: list[tuple[float, float]]) -> fl
         return anchors_desc[0][1]
     if value <= anchors_desc[-1][0]:
         return anchors_desc[-1][1]
-    for (x0, y0), (x1, y1) in zip(anchors_desc, anchors_desc[1:]):
+    for (x0, y0), (x1, y1) in zip(anchors_desc, anchors_desc[1:], strict=False):
         if x1 <= value <= x0:
             t = (x0 - value) / (x0 - x1)
             return round(y0 + t * (y1 - y0), 3)

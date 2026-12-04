@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, request_db_session
 from app.schemas import (
     AdoptAlternativeRequest,
     FeedbackCreate,
@@ -29,11 +29,11 @@ router = APIRouter(prefix="/api", tags=["rooms"])
 
 @router.get("/rooms", response_model=list[MatchRoomOut])
 def list_rooms(
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return room_service.list_rooms(db, comm.id)
+    return room_service.list_rooms(db, comm.id, viewer_is_admin=member.is_admin)
 
 
 @router.post("/rooms", response_model=MatchRoomOut, status_code=201)
@@ -49,11 +49,11 @@ def create_room(
 @router.get("/rooms/{room_id}", response_model=MatchRoomOut)
 def get_room(
     room_id: str,
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return room_service.get_room(db, comm.id, room_id)
+    return room_service.get_room(db, comm.id, room_id, viewer_is_admin=member.is_admin)
 
 
 @router.put("/rooms/{room_id}/roster", response_model=MatchRoomOut)
@@ -117,7 +117,6 @@ async def run_room_preflight(
     room_id: str,
     request: Request,
     admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
         auth_service._client_key(request, f"room_preflight:{admin.id}"),
@@ -125,10 +124,17 @@ async def run_room_preflight(
         window_seconds=60,
         detail="Too many preflight requests. Wait briefly before retrying.",
     )
-    comm = player_service.get_or_create_default_community(db)
-    room = room_service.get_room(db, comm.id, room_id)
-    ids = [entry.player.id for entry in room.roster]
-    return await player_service.run_preflight_for_players(db, comm.id, ids)
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        room = room_service.get_room(db, comm.id, room_id)
+        comm_id = comm.id
+        ids = [entry.player.id for entry in room.roster]
+    return await player_service.run_preflight_for_players(
+        None,
+        comm_id,
+        ids,
+        session_factory=lambda: request_db_session(request),
+    )
 
 
 @router.post("/rooms/{room_id}/generate", response_model=MatchRoomOut)
@@ -207,11 +213,13 @@ def add_feedback(
     room_id: str,
     generation_id: str,
     payload: FeedbackCreate,
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return room_service.add_feedback(db, comm.id, room_id, generation_id, payload)
+    return room_service.add_feedback(
+        db, comm.id, room_id, generation_id, payload, viewer_is_admin=member.is_admin
+    )
 
 
 @router.post("/rooms/{room_id}/feedback/{feedback_id}/resolve", response_model=MatchRoomOut)
@@ -272,11 +280,11 @@ def record_result(
 
 @router.get("/standings/community")
 def community_standings(
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     comm = player_service.get_or_create_default_community(db)
-    return match_result_service.get_community_standings(db, comm.id)
+    return match_result_service.get_community_standings(db, comm.id, viewer_is_admin=member.is_admin)
 
 
 @router.get("/lineups/{share_slug}")

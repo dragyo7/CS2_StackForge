@@ -15,7 +15,7 @@ from app.main import app
 from app.migrations import run_migrations
 from app.optimizer.normalizer import normalize_leetify
 from app.providers.base import ProviderResult
-from app.services import identity_resolver, import_service, player_service, trust_service
+from app.services import identity_resolver, player_service, trust_service
 
 
 @pytest.fixture()

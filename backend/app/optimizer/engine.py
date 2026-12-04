@@ -640,7 +640,8 @@ def optimize_teams(
     _validate_constraints_precheck(set(player_ids), constraints)
 
     raw_partitions = enumerate_126_partitions(player_ids)
-    assert len(raw_partitions) == 126
+    if len(raw_partitions) != 126:
+        raise RuntimeError(f"Expected 126 balanced partitions, got {len(raw_partitions)}")
 
     has_directional_lock = bool(constraints.locked_a or constraints.locked_b)
     valid_splits: list[EvaluatedSplit] = []

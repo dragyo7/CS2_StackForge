@@ -1,5 +1,7 @@
 # StackForge Backend Runtime Dependencies
 # Audited against backend/app imports and FastAPI/Uvicorn entrypoints
+cryptography==51.0.0
+defusedxml==0.7.1
 fastapi==0.165.0
 httpx==0.28.1
 openpyxl==3.1.5

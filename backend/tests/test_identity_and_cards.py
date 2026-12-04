@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.database import Base, get_db
+from app.database import get_db
 from app.main import app
 from app.migrations import run_migrations
 from app.providers.base import ProviderResult
@@ -71,6 +70,9 @@ class _NoopProvider:
     async def fetch_by_steam_id64(self, steam_id64: str | None):
         return ProviderResult(provider="stub", status="NOT_CONFIGURED", summary="Not configured")
 
+    async def fetch_player(self, steam_id64: str | None):
+        return ProviderResult(provider="cswatch", status="NOT_CONFIGURED", summary="Not configured")
+
 
 def _make_session():
     engine = create_engine(
@@ -101,7 +103,7 @@ def test_steam_username_change_tracks_alias_and_searchable():
         s1 = _FakeSteamProvider(persona_name="clutch_or_kick")
         r1 = asyncio.run(
             refresh_player_profile(
-                db, comm.id, created.id, force=True, steam_provider=s1, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider()
+                db, comm.id, created.id, force=True, steam_provider=s1, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider(), cswatch_provider=_NoopProvider()
             )
         )
         assert r1.profile.player.steam_persona_name == "clutch_or_kick"
@@ -110,7 +112,7 @@ def test_steam_username_change_tracks_alias_and_searchable():
         # Second refresh within TTL returns cached result without calling Steam again
         r_cached = asyncio.run(
             refresh_player_profile(
-                db, comm.id, created.id, force=False, steam_provider=s1, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider()
+                db, comm.id, created.id, force=False, steam_provider=s1, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider(), cswatch_provider=_NoopProvider()
             )
         )
         assert r_cached.cache_hit is True
@@ -120,7 +122,7 @@ def test_steam_username_change_tracks_alias_and_searchable():
         s2 = _FakeSteamProvider(persona_name="eco_round_terrorist")
         r2 = asyncio.run(
             refresh_player_profile(
-                db, comm.id, created.id, force=True, steam_provider=s2, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider()
+                db, comm.id, created.id, force=True, steam_provider=s2, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider(), cswatch_provider=_NoopProvider()
             )
         )
         assert r2.alias_changed is True
@@ -139,7 +141,7 @@ def test_steam_username_change_tracks_alias_and_searchable():
         s_fail = _FakeSteamProvider(fail=True)
         r_fail = asyncio.run(
             refresh_player_profile(
-                db, comm.id, created.id, force=True, steam_provider=s_fail, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider()
+                db, comm.id, created.id, force=True, steam_provider=s_fail, faceit_provider=_NoopProvider(), leetify_provider=_NoopProvider(), cswatch_provider=_NoopProvider()
             )
         )
         assert r_fail.profile.player.refresh_status == "UNAVAILABLE"

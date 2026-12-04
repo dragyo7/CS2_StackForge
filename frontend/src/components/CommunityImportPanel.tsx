@@ -8,7 +8,7 @@ import {
   ShieldAlert,
   Upload,
 } from 'lucide-react';
-import { api, ApiError } from '../api';
+import { api, ApiError, safeExternalUrl } from '../api';
 import type {
   ImportHistoryItem,
   Player,
@@ -264,8 +264,9 @@ export const CommunityImportPanel: React.FC<Props> = ({
             <div className="form-grid" style={{ marginBottom: '0.75rem' }}>
               {(['display_name', 'real_name', 'identity_url', 'steam_id64', 'primary_role', 'premier_rating', 'faceit_elo', 'notes'] as const).map((field) => (
                 <div key={field}>
-                  <label className="field-label">{field}</label>
+                  <label htmlFor={`import-map-${field}`} className="field-label">{field}</label>
                   <select
+                    id={`import-map-${field}`}
                     className="select"
                     value={preview.mapping[field] || ''}
                     onChange={(e) =>
@@ -443,8 +444,8 @@ export const CommunityImportPanel: React.FC<Props> = ({
                       </div>
                       <div className="small muted">{d.summary}</div>
                     </div>
-                    {d.profile_url && (
-                      <a className="btn btn-xs" href={d.profile_url} target="_blank" rel="noreferrer">
+                    {safeExternalUrl(d.profile_url) && (
+                      <a className="btn btn-xs" href={safeExternalUrl(d.profile_url)!} target="_blank" rel="noopener noreferrer">
                         Open
                       </a>
                     )}
@@ -459,6 +460,7 @@ export const CommunityImportPanel: React.FC<Props> = ({
                 <span className="small muted">Confirm & attach to an existing manual player:</span>
                 <select
                   className="select"
+                  aria-label="Choose existing manual player to link"
                   style={{ width: '210px' }}
                   value={linkTargetId}
                   onChange={(e) => setLinkTargetId(e.target.value)}

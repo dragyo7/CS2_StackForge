@@ -49,6 +49,7 @@ export const PlayerAvatar: React.FC<Props> = ({ name, avatarUrl, role, size = 34
 
   return (
     <div
+      role="img"
       aria-label={name}
       style={{
         width: size,

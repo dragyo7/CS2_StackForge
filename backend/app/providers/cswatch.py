@@ -18,8 +18,9 @@ class CSWatchProvider:
     BASE_URL = "https://cswatch.gg/api/public/player"
     _request_timestamps: deque[float] = deque()
 
-    def __init__(self, timeout: float = 5.0):
+    def __init__(self, timeout: float = 5.0, transport: httpx.AsyncBaseTransport | None = None):
         self.timeout = timeout
+        self.transport = transport
 
     def _within_rate_limit(self) -> bool:
         now = time.monotonic()
@@ -44,7 +45,10 @@ class CSWatchProvider:
                 summary="CSWatch fair-use rate limit reached (25/min cap); try again shortly.",
             )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            client_kwargs: dict = {"timeout": self.timeout}
+            if self.transport is not None:
+                client_kwargs["transport"] = self.transport
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 resp = await client.get(f"{self.BASE_URL}/{steam_id64}")
             if resp.status_code == 404:
                 return ProviderResult(

@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
-import { api, ApiError } from '../api';
+import { api, ApiError, safeExternalUrl } from '../api';
 import type { Player, TrustOverview } from '../types';
 
 interface Props {
@@ -109,6 +109,7 @@ export const TrustWatchView: React.FC<Props> = ({ players, onOpenProfile, onErro
           <div className="row">
             <select
               className="select"
+              aria-label="Select SteamID player for trust check"
               style={{ width: '200px' }}
               value={checkTargetId}
               onChange={(e) => setCheckTargetId(e.target.value)}
@@ -143,6 +144,7 @@ export const TrustWatchView: React.FC<Props> = ({ players, onOpenProfile, onErro
             <div className="row">
               <select
                 className="select"
+                aria-label="Select player to watch"
                 style={{ flex: 1 }}
                 value={selectedPlayerId}
                 onChange={(e) => setSelectedPlayerId(e.target.value)}
@@ -187,12 +189,17 @@ export const TrustWatchView: React.FC<Props> = ({ players, onOpenProfile, onErro
                 <div key={w.id} className="player-row" style={{ alignItems: 'flex-start' }}>
                   <div style={{ minWidth: 0 }}>
                     <div className="row" style={{ gap: '0.35rem' }}>
-                      <strong
-                        style={{ cursor: w.community_player_id ? 'pointer' : 'default' }}
-                        onClick={() => w.community_player_id && onOpenProfile(w.community_player_id)}
-                      >
-                        {w.display_name}
-                      </strong>
+                      {w.community_player_id ? (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => w.community_player_id && onOpenProfile(w.community_player_id)}
+                        >
+                          {w.display_name}
+                        </button>
+                      ) : (
+                        <strong>{w.display_name}</strong>
+                      )}
                       <span
                         className={`badge ${
                           w.status === 'DISMISSED'
@@ -206,8 +213,8 @@ export const TrustWatchView: React.FC<Props> = ({ players, onOpenProfile, onErro
                       </span>
                     </div>
                     <div className="small muted" style={{ marginTop: '0.2rem' }}>{w.reason}</div>
-                    {w.source_url && (
-                      <a className="small" href={w.source_url} target="_blank" rel="noreferrer">
+                    {safeExternalUrl(w.source_url) && (
+                      <a className="small" href={safeExternalUrl(w.source_url)!} target="_blank" rel="noopener noreferrer">
                         Evidence Link <ExternalLink size={11} />
                       </a>
                     )}
@@ -276,8 +283,8 @@ export const TrustWatchView: React.FC<Props> = ({ players, onOpenProfile, onErro
                         </div>
                       )}
                     </div>
-                    {s.source_url && (
-                      <a className="btn btn-xs" href={s.source_url} target="_blank" rel="noreferrer">
+                    {safeExternalUrl(s.source_url) && (
+                      <a className="btn btn-xs" href={safeExternalUrl(s.source_url)!} target="_blank" rel="noopener noreferrer">
                         Source
                       </a>
                     )}

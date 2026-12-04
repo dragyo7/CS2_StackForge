@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import ctypes.wintypes
+import hashlib
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 
 ProviderKeyName = Literal["steam", "faceit", "leetify"]
 
@@ -32,8 +34,16 @@ def _vault_path() -> Path:
     return _vault_path_override or DEFAULT_VAULT_PATH
 
 
+def _fernet_instance() -> Fernet | None:
+    raw_key = (os.getenv("STACKFORGE_VAULT_KEY") or "").strip()
+    if not raw_key:
+        return None
+    derived = hashlib.pbkdf2_hmac("sha256", raw_key.encode("utf-8"), b"stackforge-fernet-vault-v1", 200_000)
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
 def _dpapi_protect(raw_bytes: bytes) -> str:
-    """Encrypts bytes with Windows DPAPI (current OS user scope) when available."""
+    """Encrypts bytes using Windows DPAPI (win32) or Fernet AEAD when STACKFORGE_VAULT_KEY is set."""
     if sys.platform == "win32":
         class DATA_BLOB(ctypes.Structure):
             _fields_ = [
@@ -52,8 +62,15 @@ def _dpapi_protect(raw_bytes: bytes) -> str:
                 return "dpapi:" + base64.b64encode(cipher).decode("ascii")
             finally:
                 kernel32.LocalFree(out_blob.pbData)
-    # Non-Windows fallback (restricted local file storage; never stored plaintext in SQLite)
-    return "b64:" + base64.b64encode(raw_bytes).decode("ascii")
+        raise ValueError("Windows DPAPI CryptProtectData failed to encrypt credential.")
+
+    fernet = _fernet_instance()
+    if fernet is None:
+        raise ValueError(
+            "Reversible plaintext API-key storage is disabled on non-Windows hosts; "
+            "set STACKFORGE_VAULT_KEY for Fernet vault encryption or configure provider environment variables."
+        )
+    return "fernet:" + fernet.encrypt(raw_bytes).decode("ascii")
 
 
 def _dpapi_unprotect(token: str) -> str | None:
@@ -77,10 +94,13 @@ def _dpapi_unprotect(token: str) -> str | None:
             finally:
                 kernel32.LocalFree(out_blob.pbData)
         return None
-    if token.startswith("b64:"):
+    if token.startswith("fernet:"):
+        fernet = _fernet_instance()
+        if fernet is None:
+            return None
         try:
-            return base64.b64decode(token[4:].encode("ascii")).decode("utf-8")
-        except Exception:
+            return fernet.decrypt(token[7:].encode("ascii")).decode("utf-8")
+        except (InvalidToken, ValueError):
             return None
     return None
 
@@ -100,6 +120,10 @@ def _write_vault(data: dict[str, str]) -> None:
     vp = _vault_path()
     vp.parent.mkdir(parents=True, exist_ok=True)
     vp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    try:
+        os.chmod(vp, 0o600)
+    except OSError:
+        pass
 
 
 def _mask_secret(secret: str | None) -> str | None:
@@ -148,7 +172,7 @@ def get_credential_status(provider: ProviderKeyName) -> dict:
         return {
             "provider": provider,
             "configured": True,
-            "source": "windows_dpapi_vault" if win_mode else "ephemeral_local_vault",
+            "source": "windows_dpapi_vault" if win_mode else "fernet_encrypted_vault",
             "persistent": win_mode,
             "env_recommended": not win_mode,
             "masked_hint": _mask_secret(val),

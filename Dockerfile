@@ -21,6 +21,12 @@ COPY backend/pyproject.toml ./
 COPY backend/app ./app
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
+RUN groupadd --system stackforge && \
+    useradd --system --gid stackforge --create-home stackforge && \
+    chown -R stackforge:stackforge /app
+
+USER stackforge
+
 EXPOSE 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

@@ -22,3 +22,7 @@ Thumbs.db
 logs/
 .stackforge-pids.json
 *.dpapi.json
+.ruff_cache/
+test-results/
+playwright-report/
+blob-report/

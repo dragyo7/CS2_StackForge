@@ -27,23 +27,32 @@ from app.services.identity_resolver import upsert_external_identity
 from app.services.player_service import create_player, to_player_out
 from app.services.steam_parser import VALID_ROLES, detect_universal_identifier, is_valid_steam_id64
 
-GSHEET_ID_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
+GSHEET_ID_RE = re.compile(r"^/spreadsheets/d/([a-zA-Z0-9-_]+)")
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
 
 def build_gsheet_csv_export_url(sheet_url: str) -> tuple[str, str]:
     """Converts a Google Sheets /edit or /view URL to its read-only CSV export URL."""
-    m = GSHEET_ID_RE.search(sheet_url)
+    cleaned = sheet_url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or parsed.netloc.lower() != "docs.google.com":
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid Google Sheets URL. Expected https://docs.google.com/spreadsheets/d/<ID>/...",
+        )
+    m = GSHEET_ID_RE.search(parsed.path)
     if not m:
         raise HTTPException(
             status_code=422,
             detail="Invalid Google Sheets URL. Expected https://docs.google.com/spreadsheets/d/<ID>/...",
         )
     sheet_id = m.group(1)
-    parsed = urlparse(sheet_url)
     qs = parse_qs(parsed.query)
-    gid = qs.get("gid", ["0"])[0]
+    gid = qs.get("gid", [""])[0]
     if not gid and parsed.fragment and "gid=" in parsed.fragment:
         gid = parsed.fragment.split("gid=", 1)[1].split("&", 1)[0]
+    if not gid or not gid.isdigit():
+        gid = "0"
     export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
     return export_url, sheet_id
 
@@ -55,6 +64,12 @@ async def fetch_google_sheet_csv(sheet_url: str, timeout: float = 10.0) -> tuple
             resp = await client.get(export_url)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not fetch Google Sheet: {exc}") from exc
+
+    final_host = (resp.url.host or "").lower()
+    if not (final_host == "docs.google.com" or final_host.endswith(".googleusercontent.com")):
+        raise HTTPException(status_code=422, detail="Google Sheet redirected to an unexpected host.")
+    if len(resp.content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Google Sheet export exceeds the 5 MB limit.")
 
     if resp.status_code in (401, 403):
         raise HTTPException(

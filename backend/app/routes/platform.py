@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
+from starlette.concurrency import run_in_threadpool
 
 from app.config import is_auth_required, resolve_runtime_mode
-from app.database import get_db
+from app.database import get_db, request_db_session
 from app.models import CommunityPlayer, SpreadsheetImport, WatchlistEntry
 from app.services import (
     auth_service,
@@ -70,27 +72,37 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ses
 
 
 @router.post("/auth/login")
-def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+async def login(payload: LoginRequest, request: Request, response: Response):
     auth_service.check_rate_limit(
         auth_service._client_key(request, "auth_login"),
         max_calls=20,
         window_seconds=300,
         detail="Too many login attempts from this client. Try again in 5 minutes.",
     )
-    user, token = auth_service.login_user(db, payload.email, payload.password)
+    client_ip = auth_service.extract_client_ip(request)
+
+    def _do_login():
+        with request_db_session(request) as db:
+            user, token = auth_service.login_user(db, payload.email, payload.password, client_ip=client_ip)
+            return (
+                {
+                    "id": user.id,
+                    "email": user.email,
+                    "username": user.username,
+                    "role": user.role,
+                    "linked_steam_id64": user.linked_steam_id64,
+                },
+                token,
+            )
+
+    user_data, token = await run_in_threadpool(_do_login)
     csrf_token = auth_service.issue_auth_cookies(response, token, request)
-    stale_refresh_scheduled = scheduler.schedule_stale_refresh_for_login(user.linked_steam_id64)
+    stale_refresh_scheduled = await scheduler.schedule_stale_refresh_for_login_async(user_data["linked_steam_id64"])
     return {
         "token": token,
         "csrf_token": csrf_token,
         "stale_refresh_scheduled": stale_refresh_scheduled,
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "username": user.username,
-            "role": user.role,
-            "linked_steam_id64": user.linked_steam_id64,
-        },
+        "user": user_data,
     }
 
 
@@ -105,7 +117,7 @@ def logout(
     if src == "cookie" and token:
         auth_service._enforce_csrf_if_cookie(request, src)
     auth_service.logout_token(db, token)
-    auth_service.clear_auth_cookies(response)
+    auth_service.clear_auth_cookies(response, request)
     return {"ok": True}
 
 
@@ -117,7 +129,7 @@ def me(request: Request, response: Response, authorization: str | None = Header(
     bootstrap_needed = not auth_service.has_any_user(db)
     if not user:
         if request.cookies.get(auth_service.SESSION_COOKIE_NAME) or request.cookies.get(auth_service.CSRF_COOKIE_NAME):
-            auth_service.clear_auth_cookies(response)
+            auth_service.clear_auth_cookies(response, request)
         return {
             "authenticated": False,
             "mode": "auth_required" if req_auth else "local_dev_host",
@@ -186,12 +198,17 @@ class ConfirmIdentityLinkRequest(BaseModel):
 @router.post("/identity/resolve")
 async def resolve_identity(
     payload: ResolveIdentityRequest,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
     return await identity_resolver.resolve_identifier(
-        db, comm.id, payload.query, discover_providers=payload.discover_providers
+        None,
+        comm_id,
+        payload.query,
+        discover_providers=payload.discover_providers,
+        session_factory=lambda: request_db_session(request),
     )
 
 
@@ -227,20 +244,21 @@ class GoogleSheetRequest(BaseModel):
 @router.post("/imports/google-sheet/preview")
 async def preview_google_sheet(
     payload: GoogleSheetRequest,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
     csv_text, export_url = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
-    preview = import_service.preview_spreadsheet(
-        db,
-        comm.id,
-        headers=headers,
-        rows=rows,
-        mapping_override=payload.mapping_override,
-        default_rating=payload.default_rating,
-    )
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        preview = import_service.preview_spreadsheet(
+            db,
+            comm.id,
+            headers=headers,
+            rows=rows,
+            mapping_override=payload.mapping_override,
+            default_rating=payload.default_rating,
+        )
     preview["source_url"] = payload.url
     preview["export_url"] = export_url
     return preview
@@ -249,36 +267,38 @@ async def preview_google_sheet(
 @router.post("/imports/google-sheet/commit")
 async def commit_google_sheet(
     payload: GoogleSheetRequest,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
     csv_text, _ = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
-    return import_service.commit_spreadsheet_import(
-        db,
-        comm.id,
-        source_type="GOOGLE_SHEET",
-        source_label="Google Sheet",
-        source_url=payload.url,
-        headers=headers,
-        rows=rows,
-        mapping_override=payload.mapping_override,
-        overwrite_manual=payload.overwrite_manual,
-        default_rating=payload.default_rating,
-    )
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        return import_service.commit_spreadsheet_import(
+            db,
+            comm.id,
+            source_type="GOOGLE_SHEET",
+            source_label="Google Sheet",
+            source_url=payload.url,
+            headers=headers,
+            rows=rows,
+            mapping_override=payload.mapping_override,
+            overwrite_manual=payload.overwrite_manual,
+            default_rating=payload.default_rating,
+        )
 
 
 @router.post("/imports/file/preview")
 async def preview_file_import(
+    request: Request,
     file: UploadFile = File(...),
     mapping_json: str | None = Form(default=None),
     default_rating: float = Form(default=55.0),
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
     raw = await file.read()
+    if len(raw) > import_service.MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded spreadsheet exceeds the 5 MB size limit.")
     fname = (file.filename or "").lower()
     if fname.endswith(".xlsx"):
         headers, rows = import_service.parse_xlsx_bytes(raw)
@@ -286,23 +306,29 @@ async def preview_file_import(
         headers, rows = import_service.parse_csv_bytes(raw)
     else:
         raise HTTPException(status_code=422, detail="Unsupported file type. Upload a .csv or .xlsx file.")
-    mapping = json.loads(mapping_json) if mapping_json else None
-    return import_service.preview_spreadsheet(
-        db, comm.id, headers=headers, rows=rows, mapping_override=mapping, default_rating=default_rating
-    )
+    try:
+        mapping = json.loads(mapping_json) if mapping_json else None
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        return import_service.preview_spreadsheet(
+            db, comm.id, headers=headers, rows=rows, mapping_override=mapping, default_rating=default_rating
+        )
 
 
 @router.post("/imports/file/commit")
 async def commit_file_import(
+    request: Request,
     file: UploadFile = File(...),
     mapping_json: str | None = Form(default=None),
     overwrite_manual: bool = Form(default=False),
     default_rating: float = Form(default=55.0),
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
     raw = await file.read()
+    if len(raw) > import_service.MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded spreadsheet exceeds the 5 MB size limit.")
     fname = (file.filename or "upload.csv").lower()
     if fname.endswith(".xlsx"):
         headers, rows = import_service.parse_xlsx_bytes(raw)
@@ -312,19 +338,24 @@ async def commit_file_import(
         stype = "CSV"
     else:
         raise HTTPException(status_code=422, detail="Unsupported file type. Upload a .csv or .xlsx file.")
-    mapping = json.loads(mapping_json) if mapping_json else None
-    return import_service.commit_spreadsheet_import(
-        db,
-        comm.id,
-        source_type=stype,
-        source_label=file.filename or stype,
-        source_url=None,
-        headers=headers,
-        rows=rows,
-        mapping_override=mapping,
-        overwrite_manual=overwrite_manual,
-        default_rating=default_rating,
-    )
+    try:
+        mapping = json.loads(mapping_json) if mapping_json else None
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        return import_service.commit_spreadsheet_import(
+            db,
+            comm.id,
+            source_type=stype,
+            source_label=file.filename or stype,
+            source_url=None,
+            headers=headers,
+            rows=rows,
+            mapping_override=mapping,
+            overwrite_manual=overwrite_manual,
+            default_rating=default_rating,
+        )
 
 
 @router.get("/imports/history")
@@ -339,41 +370,52 @@ def import_history(
 @router.post("/imports/{import_id}/sync")
 async def sync_import(
     import_id: str,
+    request: Request,
     overwrite_manual: bool = False,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
-    job = db.scalar(
-        select(SpreadsheetImport).where(
-            SpreadsheetImport.id == import_id, SpreadsheetImport.community_id == comm.id
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        job = db.scalar(
+            select(SpreadsheetImport).where(
+                SpreadsheetImport.id == import_id, SpreadsheetImport.community_id == comm.id
+            )
         )
-    )
-    if not job or not job.source_url:
-        raise HTTPException(status_code=404, detail="Syncable Google Sheet import not found.")
-
-    job.last_attempted_sync_at = datetime.now(timezone.utc)
-    try:
-        csv_text, _ = await import_service.fetch_google_sheet_csv(job.source_url)
-    except HTTPException as exc:
-        job.sync_status = "UNAVAILABLE"
+        if not job or not job.source_url:
+            raise HTTPException(status_code=404, detail="Syncable Google Sheet import not found.")
+        job.last_attempted_sync_at = datetime.now(timezone.utc)
         db.commit()
+        comm_id = comm.id
+        job_source_url = job.source_url
+        job_source_label = job.source_label
+        job_mapping_json = job.mapping_json
+        job_content_hash = job.content_hash
+
+    try:
+        csv_text, _ = await import_service.fetch_google_sheet_csv(job_source_url)
+    except HTTPException as exc:
+        with request_db_session(request) as db:
+            job_row = db.scalar(select(SpreadsheetImport).where(SpreadsheetImport.id == import_id))
+            if job_row:
+                job_row.sync_status = "UNAVAILABLE"
+                db.commit()
         raise exc
 
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
-    mapping = json.loads(job.mapping_json)
-    result = import_service.commit_spreadsheet_import(
-        db,
-        comm.id,
-        source_type="GOOGLE_SHEET",
-        source_label=job.source_label,
-        source_url=job.source_url,
-        headers=headers,
-        rows=rows,
-        mapping_override=mapping,
-        overwrite_manual=overwrite_manual,
-    )
-    result["changed_from_previous"] = result["content_hash"] != job.content_hash
+    mapping = json.loads(job_mapping_json)
+    with request_db_session(request) as db:
+        result = import_service.commit_spreadsheet_import(
+            db,
+            comm_id,
+            source_type="GOOGLE_SHEET",
+            source_label=job_source_label,
+            source_url=job_source_url,
+            headers=headers,
+            rows=rows,
+            mapping_override=mapping,
+            overwrite_manual=overwrite_manual,
+        )
+    result["changed_from_previous"] = result["content_hash"] != job_content_hash
     return result
 
 
@@ -384,7 +426,7 @@ async def sync_import(
 class WatchlistAddRequest(BaseModel):
     community_player_id: str
     reason: str = Field(..., min_length=2, max_length=500)
-    source_url: str | None = None
+    source_url: str | None = Field(default=None, max_length=500)
 
 
 class WatchlistReviewRequest(BaseModel):
@@ -396,8 +438,8 @@ class WatchlistReviewRequest(BaseModel):
 class TrustReportRequest(BaseModel):
     community_player_id: str
     summary: str = Field(..., min_length=3, max_length=500)
-    source_url: str | None = None
-    category: str = "COMMUNITY_REPORT"
+    source_url: str | None = Field(default=None, max_length=500)
+    category: str = Field(default="COMMUNITY_REPORT", pattern="^COMMUNITY_REPORT$")
 
 
 @router.get("/trust/overview")
@@ -412,11 +454,17 @@ def trust_overview(
 @router.post("/trust/players/{player_id}/check")
 async def run_trust_check(
     player_id: str,
+    request: Request,
     _admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
-    return await trust_service.run_trust_check_for_player(db, comm.id, player_id)
+    with request_db_session(request) as db:
+        comm_id = player_service.get_or_create_default_community(db).id
+    return await trust_service.run_trust_check_for_player(
+        None,
+        comm_id,
+        player_id,
+        session_factory=lambda: request_db_session(request),
+    )
 
 
 @router.post("/trust/watchlist")
@@ -452,7 +500,7 @@ def add_trust_report(
 ):
     comm = player_service.get_or_create_default_community(db)
     return trust_service.add_community_trust_report(
-        db, comm.id, payload.community_player_id, payload.summary, payload.source_url, payload.category
+        db, comm.id, payload.community_player_id, payload.summary, payload.source_url, "COMMUNITY_REPORT"
     )
 
 
@@ -460,7 +508,6 @@ def add_trust_report(
 async def refresh_watched(
     request: Request,
     admin: auth_service.Principal = Depends(auth_service.require_admin),
-    db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
         auth_service._client_key(request, f"trust_refresh:{admin.id}"),
@@ -468,25 +515,41 @@ async def refresh_watched(
         window_seconds=60,
         detail="Too many watchlist refresh requests. Try again shortly.",
     )
-    comm = player_service.get_or_create_default_community(db)
-    entries = db.scalars(
-        select(WatchlistEntry).where(
-            WatchlistEntry.community_id == comm.id, WatchlistEntry.status == "WATCHING"
-        )
-    ).all()
-    checked = 0
-    for w in entries[:15]:
-        cp = db.scalar(
-            select(CommunityPlayer).where(
-                CommunityPlayer.community_id == comm.id,
-                CommunityPlayer.player_id == w.player_id,
-                CommunityPlayer.is_active.is_(True),
+    with request_db_session(request) as db:
+        comm = player_service.get_or_create_default_community(db)
+        comm_id = comm.id
+        entries = db.scalars(
+            select(WatchlistEntry).where(
+                WatchlistEntry.community_id == comm.id, WatchlistEntry.status == "WATCHING"
             )
+        ).all()
+        target_cp_ids: list[str] = []
+        for w in entries[:15]:
+            cp = db.scalar(
+                select(CommunityPlayer)
+                .options(joinedload(CommunityPlayer.player))
+                .where(
+                    CommunityPlayer.community_id == comm.id,
+                    CommunityPlayer.player_id == w.player_id,
+                    CommunityPlayer.is_active.is_(True),
+                )
+            )
+            if cp and cp.player.steam_id64:
+                target_cp_ids.append(cp.id)
+
+    checked = 0
+    for cp_id in target_cp_ids:
+        await trust_service.run_trust_check_for_player(
+            None,
+            comm_id,
+            cp_id,
+            session_factory=lambda: request_db_session(request),
         )
-        if cp and cp.player.steam_id64:
-            await trust_service.run_trust_check_for_player(db, comm.id, cp.id)
-            checked += 1
-    return {"checked": checked, "overview": trust_service.get_trust_overview(db, comm.id)}
+        checked += 1
+
+    with request_db_session(request) as db:
+        overview = trust_service.get_trust_overview(db, comm_id)
+    return {"checked": checked, "overview": overview}
 
 
 # ---------------------------------------------------------------------------
@@ -518,9 +581,15 @@ def operational_overview(
 
 @router.get("/settings/credentials")
 def list_credentials(_admin: auth_service.Principal = Depends(auth_service.require_admin)):
+    if sys.platform == "win32":
+        backend_label = "windows_dpapi_vault"
+    elif (os.getenv("STACKFORGE_VAULT_KEY") or "").strip():
+        backend_label = "fernet_encrypted_vault"
+    else:
+        backend_label = "environment_only"
     return {
         "keyless_mode_supported": True,
-        "storage_backend": "windows_dpapi_vault" if sys.platform == "win32" else "ephemeral_local_vault",
+        "storage_backend": backend_label,
         "runtime_mode": resolve_runtime_mode(),
         "credentials": secrets_service.list_credentials_status(),
     }

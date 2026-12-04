@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Generator
+import contextlib
+from collections.abc import Callable, Generator
+from typing import Any
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -36,3 +38,39 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+@contextlib.contextmanager
+def request_db_session(request: Any | None = None) -> Generator[Session, None, None]:
+    """Opens a short-lived Session honoring FastAPI dependency overrides for tests."""
+    provider = None
+    if request is not None and getattr(request, "app", None) is not None:
+        provider = request.app.dependency_overrides.get(get_db)
+    gen = provider() if provider is not None else get_db()
+    db = next(gen)
+    try:
+        yield db
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+        except Exception:
+            gen.close()
+
+
+@contextlib.contextmanager
+def open_session_scope(
+    db: Session | None = None,
+    session_factory: Callable[[], contextlib.AbstractContextManager[Session]] | None = None,
+) -> Generator[Session, None, None]:
+    """Uses an explicit short-lived session_factory when supplied, or caller Session / SessionLocal."""
+    if session_factory is not None:
+        with session_factory() as session:
+            yield session
+        return
+    if db is not None:
+        yield db
+        return
+    with SessionLocal() as session:
+        yield session

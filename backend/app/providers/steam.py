@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
 from typing import Any
 
+import defusedxml.ElementTree as ET
 import httpx
 
 from app.config import get_settings
@@ -27,11 +27,19 @@ class SteamProvider:
         api_key: str | None = None,
         timeout: float | None = None,
         use_public_xml: bool = True,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         settings = get_settings()
         self.api_key = api_key if api_key is not None else (get_secret("steam") or settings.steam_api_key)
         self.timeout = timeout if timeout is not None else max(settings.provider_timeout_seconds, 6.0)
         self.use_public_xml = use_public_xml
+        self.transport = transport
+
+    def _client(self, *, follow_redirects: bool = False) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {"timeout": self.timeout, "follow_redirects": follow_redirects}
+        if self.transport is not None:
+            kwargs["transport"] = self.transport
+        return httpx.AsyncClient(**kwargs)
 
     @property
     def is_configured(self) -> bool:
@@ -41,7 +49,7 @@ class SteamProvider:
         if not self.use_public_xml:
             return None, "NOT_CONFIGURED"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as client:
+            async with self._client(follow_redirects=True) as client:
                 resp = await client.get(f"{self.COMMUNITY_URL}/id/{vanity_name}/?xml=1")
             if resp.status_code == 404:
                 return None, "NOT_FOUND"
@@ -61,7 +69,7 @@ class SteamProvider:
         if not self.api_key:
             return await self._resolve_vanity_xml(vanity_name)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.get(
                     f"{self.BASE_URL}/ISteamUser/ResolveVanityURL/v1/",
                     params={"key": self.api_key, "vanityurl": vanity_name},
@@ -83,7 +91,7 @@ class SteamProvider:
                 summary="Steam API key not configured (manual/cached mode active).",
             )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as client:
+            async with self._client(follow_redirects=True) as client:
                 resp = await client.get(f"{self.COMMUNITY_URL}/profiles/{steam_id64}/?xml=1")
             if resp.status_code == 404:
                 return ProviderResult(
@@ -136,7 +144,7 @@ class SteamProvider:
                 results[sid] = await self._fetch_summary_xml(sid)
             return results
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.get(
                     f"{self.BASE_URL}/ISteamUser/GetPlayerSummaries/v2/",
                     params={"key": self.api_key, "steamids": ",".join(steam_ids[:100])},
@@ -204,7 +212,7 @@ class SteamProvider:
                 for sid in steam_ids
             }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.get(
                     f"{self.BASE_URL}/ISteamUser/GetPlayerBans/v1/",
                     params={"key": self.api_key, "steamids": ",".join(steam_ids[:100])},

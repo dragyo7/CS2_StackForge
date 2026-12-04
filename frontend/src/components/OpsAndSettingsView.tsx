@@ -302,9 +302,9 @@ export const OpsAndSettingsView: React.FC<Props> = ({
               {ops.insufficient_data_players.map((pl) => (
                 <div key={pl.id} className="player-row" style={{ padding: '0.45rem 0.65rem' }}>
                   <div>
-                    <strong style={{ cursor: 'pointer' }} onClick={() => onOpenProfile(pl.id)}>
+                    <button type="button" className="link-btn" onClick={() => onOpenProfile(pl.id)}>
                       {pl.display_name}
-                    </strong>
+                    </button>
                     <div className="small muted mono">
                       {pl.steam_id64 || 'No SteamID64'} • {pl.refresh_status}
                     </div>
@@ -352,9 +352,9 @@ export const OpsAndSettingsView: React.FC<Props> = ({
                   {standings.standings.map((row) => (
                     <tr key={row.community_player_id}>
                       <td>
-                        <strong style={{ cursor: 'pointer' }} onClick={() => onOpenProfile(row.community_player_id)}>
+                        <button type="button" className="link-btn" onClick={() => onOpenProfile(row.community_player_id)}>
                           {row.display_name}
-                        </strong>
+                        </button>
                       </td>
                       <td className="mono">{row.wins}-{row.losses}-{row.ties}</td>
                       <td className="mono">{row.win_pct.toFixed(0)}%</td>
@@ -409,6 +409,7 @@ export const OpsAndSettingsView: React.FC<Props> = ({
                 <div className="row" style={{ gap: '0.45rem', flexWrap: 'wrap' }}>
                   <input
                     className="input"
+                    aria-label={`Optional API key for ${guide.title}`}
                     type="password"
                     autoComplete="off"
                     style={{ maxWidth: '320px' }}

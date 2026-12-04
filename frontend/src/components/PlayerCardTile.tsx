@@ -67,12 +67,13 @@ export const PlayerCardTile: React.FC<Props> = ({
           <PlayerAvatar name={player.display_name} avatarUrl={player.avatar_url} role={player.primary_role} size={44} />
           <div style={{ minWidth: 0 }}>
             <div className="row" style={{ gap: '0.35rem' }}>
-              <strong
-                style={{ fontSize: '1rem', cursor: onOpenProfile ? 'pointer' : 'default' }}
-                onClick={() => onOpenProfile?.(player.id)}
-              >
-                {player.display_name}
-              </strong>
+              {onOpenProfile ? (
+                <button type="button" className="link-btn" style={{ fontSize: '1rem' }} onClick={() => onOpenProfile(player.id)}>
+                  {player.display_name}
+                </button>
+              ) : (
+                <strong style={{ fontSize: '1rem' }}>{player.display_name}</strong>
+              )}
               {player.primary_role && <span className="badge">{player.primary_role}</span>}
               {player.is_seeded && <span className="badge badge-warn">DEMO SAMPLE</span>}
             </div>
@@ -187,6 +188,7 @@ export const PlayerCardTile: React.FC<Props> = ({
               </button>
               <select
                 className="select"
+                aria-label={`Humour intensity for ${player.display_name}`}
                 style={{ width: 'auto', padding: '0.2rem 0.4rem', fontSize: '0.73rem' }}
                 value={card.humour_intensity}
                 disabled={busy || !card.humour_enabled}

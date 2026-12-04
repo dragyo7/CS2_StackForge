@@ -631,12 +631,13 @@ export const MatchRoomView: React.FC<Props> = ({
               <PlayerAvatar name={name} avatarUrl={live?.avatar_url} role={role} size={30} />
               <div style={{ minWidth: 0 }}>
                 <div className="row" style={{ gap: '0.35rem' }}>
-                  <strong
-                    style={{ cursor: onOpenProfile ? 'pointer' : 'default' }}
-                    onClick={() => onOpenProfile?.(pid)}
-                  >
-                    {name}
-                  </strong>
+                  {onOpenProfile ? (
+                    <button type="button" className="link-btn" onClick={() => onOpenProfile(pid)}>
+                      {name}
+                    </button>
+                  ) : (
+                    <strong>{name}</strong>
+                  )}
                   {role && <span className="badge">{role}</span>}
                   {currentLock && (
                     <span className={`badge ${currentLock === 'A' ? 'badge-a' : 'badge-b'}`}>
@@ -664,7 +665,9 @@ export const MatchRoomView: React.FC<Props> = ({
                   <ArrowLeftRight size={12} /> {isPicked ? 'Picked' : 'Swap'}
                 </button>
                 <button
+                  type="button"
                   className={`btn btn-xs ${currentLock === teamLabel ? 'btn-primary' : ''}`}
+                  aria-label={currentLock === teamLabel ? `Unlock ${name}` : `Lock ${name} to Team ${teamLabel}`}
                   title={currentLock === teamLabel ? 'Unlock player' : `Lock to Team ${teamLabel}`}
                   onClick={() => handleLock(pid, currentLock === teamLabel ? null : teamLabel)}
                 >
@@ -787,37 +790,47 @@ export const MatchRoomView: React.FC<Props> = ({
                     {!isFinalized && (
                       <div className="row" style={{ gap: '0.25rem' }}>
                         <button
+                          type="button"
                           className="btn btn-xs"
                           onClick={() => handleRefreshSinglePlayer(p.id)}
                           disabled={busy || (!p.steam_id64 && !p.vanity_name)}
+                          aria-label={`Refresh ${p.display_name}`}
                           title="Refresh only this player"
                         >
                           <RefreshCw size={11} />
                         </button>
                         <button
+                          type="button"
                           className={`btn btn-xs ${entry.locked_team === 'A' ? 'btn-primary' : ''}`}
                           onClick={() => handleLock(p.id, entry.locked_team === 'A' ? null : 'A')}
+                          aria-label={`Lock ${p.display_name} to Team A`}
                           title="Lock to Team A"
                         >
                           A
                         </button>
                         <button
+                          type="button"
                           className={`btn btn-xs ${entry.locked_team === 'B' ? 'btn-primary' : ''}`}
                           onClick={() => handleLock(p.id, entry.locked_team === 'B' ? null : 'B')}
+                          aria-label={`Lock ${p.display_name} to Team B`}
                           title="Lock to Team B"
                         >
                           B
                         </button>
                         <button
+                          type="button"
                           className="btn btn-xs"
                           onClick={() => setReplacingId(replacingId === p.id ? null : p.id)}
+                          aria-label={`Replace ${p.display_name}`}
                           title="Replace player"
                         >
                           Sub
                         </button>
                         <button
+                          type="button"
                           className="btn btn-xs btn-danger"
                           onClick={() => handleTogglePlayer(p.id)}
+                          aria-label={`Remove ${p.display_name} from room`}
                           title="Remove from room"
                         >
                           <UserMinus size={12} />
@@ -879,6 +892,7 @@ export const MatchRoomView: React.FC<Props> = ({
                 <div className="row">
                   <select
                     className="select"
+                    aria-label="Quick add player role"
                     style={{ flex: 1 }}
                     value={quickRole}
                     onChange={(e) => setQuickRole(e.target.value as RoleType | '')}
@@ -923,6 +937,7 @@ export const MatchRoomView: React.FC<Props> = ({
             </div>
             <select
               className="select"
+              aria-label="Sort player picker"
               style={{ width: 'auto', fontSize: '0.78rem', padding: '0.35rem 0.5rem' }}
               value={pickerSort}
               onChange={(e) => setPickerSort(e.target.value as 'strength' | 'premier' | 'leetify' | 'name')}
@@ -955,9 +970,11 @@ export const MatchRoomView: React.FC<Props> = ({
                   </div>
                   <div className="row" style={{ gap: '0.25rem' }}>
                     <button
+                      type="button"
                       className="btn btn-xs"
                       onClick={() => handleRefreshSinglePlayer(p.id)}
                       disabled={busy || (!p.steam_id64 && !p.vanity_name)}
+                      aria-label={`Refresh ${p.display_name}`}
                       title="Refresh this player only"
                     >
                       <RefreshCw size={11} />
@@ -992,6 +1009,7 @@ export const MatchRoomView: React.FC<Props> = ({
               <div className="row">
                 <select
                   className="select"
+                  aria-label="Constraint type"
                   value={pairType}
                   onChange={(e) => setPairType(e.target.value as 'TOGETHER' | 'OPPONENT')}
                 >
@@ -1000,7 +1018,7 @@ export const MatchRoomView: React.FC<Props> = ({
                 </select>
               </div>
               <div className="row">
-                <select className="select" style={{ flex: 1 }} value={pairA} onChange={(e) => setPairA(e.target.value)}>
+                <select className="select" aria-label="First player in constraint" style={{ flex: 1 }} value={pairA} onChange={(e) => setPairA(e.target.value)}>
                   <option value="">Player 1...</option>
                   {room.roster.map((r) => (
                     <option key={r.player.id} value={r.player.id}>
@@ -1008,7 +1026,7 @@ export const MatchRoomView: React.FC<Props> = ({
                     </option>
                   ))}
                 </select>
-                <select className="select" style={{ flex: 1 }} value={pairB} onChange={(e) => setPairB(e.target.value)}>
+                <select className="select" aria-label="Second player in constraint" style={{ flex: 1 }} value={pairB} onChange={(e) => setPairB(e.target.value)}>
                   <option value="">Player 2...</option>
                   {room.roster.map((r) => (
                     <option key={r.player.id} value={r.player.id}>
@@ -1169,24 +1187,25 @@ export const MatchRoomView: React.FC<Props> = ({
               <form onSubmit={handleRecordResult} className="stack" style={{ gap: '0.5rem' }}>
                 <div className="form-grid">
                   <div>
-                    <label className="field-label">Random Map Played (Post-Match Only)</label>
-                    <select className="select" value={resMap} onChange={(e) => setResMap(e.target.value)}>
+                    <label htmlFor="room-res-map" className="field-label">Random Map Played (Post-Match Only)</label>
+                    <select id="room-res-map" className="select" value={resMap} onChange={(e) => setResMap(e.target.value)}>
                       {['de_mirage', 'de_inferno', 'de_nuke', 'de_overpass', 'de_ancient', 'de_anubis', 'de_dust2', 'de_train', 'de_vertigo'].map((m) => (
                         <option key={m} value={m}>{m}</option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="field-label">Team A Score</label>
-                    <input className="input" type="number" min={0} max={60} value={resScoreA} onChange={(e) => setResScoreA(e.target.value)} />
+                    <label htmlFor="room-res-score-a" className="field-label">Team A Score</label>
+                    <input id="room-res-score-a" className="input" type="number" min={0} max={60} value={resScoreA} onChange={(e) => setResScoreA(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">Team B Score</label>
-                    <input className="input" type="number" min={0} max={60} value={resScoreB} onChange={(e) => setResScoreB(e.target.value)} />
+                    <label htmlFor="room-res-score-b" className="field-label">Team B Score</label>
+                    <input id="room-res-score-b" className="input" type="number" min={0} max={60} value={resScoreB} onChange={(e) => setResScoreB(e.target.value)} />
                   </div>
                   <div>
-                    <label className="field-label">External Match URL (Optional)</label>
+                    <label htmlFor="room-res-url" className="field-label">External Match URL (Optional)</label>
                     <input
+                      id="room-res-url"
                       className="input"
                       placeholder="https://leetify.com/app/match-details/..."
                       value={resExternalUrl}
@@ -1194,8 +1213,9 @@ export const MatchRoomView: React.FC<Props> = ({
                     />
                   </div>
                   <div>
-                    <label className="field-label">Match Note (Optional)</label>
+                    <label htmlFor="room-res-notes" className="field-label">Match Note (Optional)</label>
                     <input
+                      id="room-res-notes"
                       className="input"
                       placeholder="Overtime / OT note..."
                       value={resNotes}
@@ -1438,6 +1458,7 @@ export const MatchRoomView: React.FC<Props> = ({
                     <div className="row">
                       <select
                         className="select"
+                        aria-label="Feedback request type"
                         style={{ flex: 1 }}
                         value={fbType}
                         onChange={(e) => setFbType(e.target.value as any)}
@@ -1448,6 +1469,7 @@ export const MatchRoomView: React.FC<Props> = ({
                       </select>
                       <select
                         className="select"
+                        aria-label="Player submitting request"
                         style={{ flex: 1 }}
                         value={fbPlayerId}
                         onChange={(e) => setFbPlayerId(e.target.value)}
@@ -1463,6 +1485,7 @@ export const MatchRoomView: React.FC<Props> = ({
                     {fbType === 'SWAP_REQUEST' && (
                       <select
                         className="select"
+                        aria-label="Suggested swap counterpart"
                         value={fbTargetId}
                         onChange={(e) => setFbTargetId(e.target.value)}
                       >
@@ -1522,15 +1545,19 @@ export const MatchRoomView: React.FC<Props> = ({
                         {fb.status === 'PENDING' && !isFinalized && (
                           <div className="row" style={{ gap: '0.25rem' }}>
                             <button
+                              type="button"
                               className="btn btn-xs btn-ok"
                               onClick={() => handleResolveFeedback(fb.id, 'APPROVED')}
+                              aria-label="Approve objection"
                               title="Approve objection"
                             >
                               <CheckCircle2 size={12} />
                             </button>
                             <button
+                              type="button"
                               className="btn btn-xs btn-danger"
                               onClick={() => handleResolveFeedback(fb.id, 'REJECTED')}
+                              aria-label="Reject objection"
                               title="Reject objection"
                             >
                               <XCircle size={12} />

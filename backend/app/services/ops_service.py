@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import get_database_url
 from app.models import CommunityPlayer, MatchResult, MatchRoom, ProviderSnapshot
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider
@@ -31,6 +32,10 @@ def get_operational_overview(db: Session, community_id: str) -> dict:
         db_ok = True
     except Exception:
         db_ok = False
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
     cps = db.scalars(
         select(CommunityPlayer)
@@ -51,7 +56,7 @@ def get_operational_overview(db: Session, community_id: str) -> dict:
     insufficient_players: list[dict] = []
     hydrated_outs = player_service.to_players_out_batch(db, community_id, cps)
 
-    for cp, out in zip(cps, hydrated_outs):
+    for cp, out in zip(cps, hydrated_outs, strict=False):
         p = cp.player
         last_ok = _to_utc(p.last_successful_refresh_at)
         if last_ok is None or last_ok < stale_cutoff:
@@ -167,7 +172,7 @@ def get_operational_overview(db: Session, community_id: str) -> dict:
         "backend_status": "ok",
         "database": {
             "status": "ok" if db_ok else "error",
-            "engine": "sqlite",
+            "engine": "sqlite" if get_database_url().startswith("sqlite") else "postgresql",
             "players_active": total_players,
             "steam_verified": verified_steam,
             "unresolved_identities": unresolved_identity,

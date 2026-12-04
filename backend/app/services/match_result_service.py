@@ -194,7 +194,7 @@ def record_match_result(
     return to_match_result_out(res_row)
 
 
-def get_community_standings(db: Session, community_id: str) -> dict:
+def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: bool = True) -> dict:
     """
     Aggregates private 5v5 match outcomes into a separate community-internal leaderboard.
     Never modifies or overwrites external Valve Premier CSR, FACEIT ELO, or Leetify Rating.
@@ -222,11 +222,12 @@ def get_community_standings(db: Session, community_id: str) -> dict:
     def _slot(pid: str, display_name: str, steam_id64: str | None) -> dict:
         if pid not in stats:
             cp = cp_map.get(pid)
+            hide_private = (not viewer_is_admin) and cp is not None and cp.player.profile_visibility == "PRIVATE"
             stats[pid] = {
                 "community_player_id": pid,
                 "display_name": cp.display_name if cp else display_name,
-                "steam_id64": (cp.player.steam_id64 if cp else steam_id64),
-                "avatar_url": (cp.player.avatar_url if cp else None),
+                "steam_id64": None if hide_private else (cp.player.steam_id64 if cp else steam_id64),
+                "avatar_url": None if hide_private else (cp.player.avatar_url if cp else None),
                 "matches": 0,
                 "wins": 0,
                 "losses": 0,

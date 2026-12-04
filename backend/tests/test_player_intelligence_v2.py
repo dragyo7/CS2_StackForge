@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import get_db
 from app.main import app
 from app.migrations import run_migrations
-from app.models import CommunityPlayer, PlayerStatSnapshot, TrustSignal, WatchlistEntry
-from app.optimizer.engine import optimize_teams
 from app.optimizer.normalizer import PlayerInput, normalize_player
 from app.providers.base import ProviderResult
 from app.services import player_service
@@ -216,6 +213,10 @@ def test_individual_refresh_isolation_single_flight_and_provider_failures(v2_cli
             calls_log.append(f"leetify_429:{sid}")
             return ProviderResult(provider="leetify", status="RATE_LIMITED", summary="HTTP 429")
 
+    class _NoCSWatch:
+        async def fetch_player(self, sid):
+            return ProviderResult(provider="cswatch", status="NOT_CONFIGURED", summary="Mocked offline")
+
     with SessionLocal() as db:
         comm = player_service.get_or_create_default_community(db)
 
@@ -223,10 +224,10 @@ def test_individual_refresh_isolation_single_flight_and_provider_failures(v2_cli
         async def _concurrent():
             return await asyncio.gather(
                 player_service.refresh_player_profile(
-                    db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RichLeetify(), faceit_provider=_NoFaceit()
+                    db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RichLeetify(), faceit_provider=_NoFaceit(), cswatch_provider=_NoCSWatch()
                 ),
                 player_service.refresh_player_profile(
-                    db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RichLeetify(), faceit_provider=_NoFaceit()
+                    db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RichLeetify(), faceit_provider=_NoFaceit(), cswatch_provider=_NoCSWatch()
                 ),
             )
 
@@ -243,7 +244,7 @@ def test_individual_refresh_isolation_single_flight_and_provider_failures(v2_cli
         # 2. Refresh p2 as PRIVATE -> p1's values remain untouched
         res_p2 = asyncio.run(
             player_service.refresh_player_profile(
-                db, comm.id, p2["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_PrivateLeetify(), faceit_provider=_NoFaceit()
+                db, comm.id, p2["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_PrivateLeetify(), faceit_provider=_NoFaceit(), cswatch_provider=_NoCSWatch()
             )
         )
         assert any(pr.provider == "leetify" and pr.status == "PRIVATE" for pr in res_p2.provider_results)
@@ -254,7 +255,7 @@ def test_individual_refresh_isolation_single_flight_and_provider_failures(v2_cli
         # 3. Rate-limited (429) on p1 preserves all previously fetched ratings and stats!
         res_429 = asyncio.run(
             player_service.refresh_player_profile(
-                db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RateLimitedLeetify(), faceit_provider=_NoFaceit()
+                db, comm.id, p1["id"], force=True, steam_provider=_CountingSteam(), leetify_provider=_RateLimitedLeetify(), faceit_provider=_NoFaceit(), cswatch_provider=_NoCSWatch()
             )
         )
         assert res_429.status == "PARTIAL"

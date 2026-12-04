@@ -11,7 +11,7 @@ import {
   Search,
   Shield,
 } from 'lucide-react';
-import { api, ApiError } from '../api';
+import { api, ApiError, safeExternalUrl } from '../api';
 import type { Player, PlayerCompare, PlayerProfile, StatSnapshot } from '../types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerCardTile } from './PlayerCardTile';
@@ -263,8 +263,8 @@ export const PlayerStatsView: React.FC<Props> = ({
         <div className="card">
           <div className="grid-2" style={{ marginBottom: '1rem' }}>
             <div>
-              <label className="field-label">Player A (Blue)</label>
-              <select className="select" value={compareA} onChange={(e) => setCompareA(e.target.value)}>
+              <label htmlFor="compare-player-a" className="field-label">Player A (Blue)</label>
+              <select id="compare-player-a" className="select" value={compareA} onChange={(e) => setCompareA(e.target.value)}>
                 {players.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.display_name} ({p.normalized_strength != null ? p.normalized_strength.toFixed(1) : 'Unranked'} • {p.primary_role || 'Flex'})
@@ -273,8 +273,8 @@ export const PlayerStatsView: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="field-label">Player B (Amber)</label>
-              <select className="select" value={compareB} onChange={(e) => setCompareB(e.target.value)}>
+              <label htmlFor="compare-player-b" className="field-label">Player B (Amber)</label>
+              <select id="compare-player-b" className="select" value={compareB} onChange={(e) => setCompareB(e.target.value)}>
                 {players.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.display_name} ({p.normalized_strength != null ? p.normalized_strength.toFixed(1) : 'Unranked'} • {p.primary_role || 'Flex'})
@@ -466,24 +466,24 @@ export const PlayerStatsView: React.FC<Props> = ({
                   </div>
 
                   <div className="row">
-                    {profile.player.steam_profile_url && (
+                    {safeExternalUrl(profile.player.steam_profile_url) && (
                       <a
                         className="btn btn-sm"
-                        href={profile.player.steam_profile_url}
+                        href={safeExternalUrl(profile.player.steam_profile_url)!}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                       >
                         <ExternalLink size={13} /> Steam
                       </a>
                     )}
                     {profile.external_identities.map((ext) =>
-                      ext.profile_url ? (
+                      safeExternalUrl(ext.profile_url) ? (
                         <a
                           key={ext.id}
                           className="btn btn-sm"
-                          href={ext.profile_url}
+                          href={safeExternalUrl(ext.profile_url)!}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                         >
                           <ExternalLink size={13} /> {ext.provider}
                         </a>
@@ -491,6 +491,7 @@ export const PlayerStatsView: React.FC<Props> = ({
                     )}
                     <select
                       className="select"
+                      aria-label="Select provider scope for individual refresh"
                       style={{ width: 'auto', padding: '0.3rem 0.5rem', fontSize: '0.78rem' }}
                       value={refreshProvider}
                       onChange={(e) => setRefreshProvider(e.target.value)}
@@ -680,6 +681,7 @@ export const PlayerStatsView: React.FC<Props> = ({
                     </h4>
                     <select
                       className="select"
+                      aria-label="Stats and notes visibility"
                       style={{ width: 'auto', padding: '0.2rem 0.45rem', fontSize: '0.74rem' }}
                       value={profile.player.stats_visibility}
                       onChange={(e) => handleVisibilityChange(e.target.value as 'COMMUNITY' | 'HOST_ONLY')}
@@ -726,6 +728,7 @@ export const PlayerStatsView: React.FC<Props> = ({
                   <div className="row">
                     <select
                       className="select"
+                      aria-label="Filter stats by provider"
                       style={{ width: 'auto' }}
                       value={providerFilter}
                       onChange={(e) => setProviderFilter(e.target.value)}
@@ -737,6 +740,7 @@ export const PlayerStatsView: React.FC<Props> = ({
                     </select>
                     <select
                       className="select"
+                      aria-label="Filter stats by scope"
                       style={{ width: 'auto' }}
                       value={scopeFilter}
                       onChange={(e) => setScopeFilter(e.target.value)}
@@ -880,8 +884,8 @@ export const PlayerStatsView: React.FC<Props> = ({
                             {new Date(m.played_at).toLocaleDateString()}
                           </div>
                         </div>
-                        {m.source_url && (
-                          <a className="btn btn-xs" href={m.source_url} target="_blank" rel="noreferrer">
+                        {safeExternalUrl(m.source_url) && (
+                          <a className="btn btn-xs" href={safeExternalUrl(m.source_url)!} target="_blank" rel="noopener noreferrer">
                             Match
                           </a>
                         )}

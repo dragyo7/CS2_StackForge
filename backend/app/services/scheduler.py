@@ -121,9 +121,10 @@ async def run_stale_refresh_cycle(max_players: int = 20) -> int:
     last_err: str | None = None
     for idx, cpid in enumerate(stale_ids):
         try:
-            with SessionLocal() as db:
-                await player_service.refresh_player_profile(db, comm_id, cpid, force=False)
-                refreshed += 1
+            await player_service.refresh_player_profile(
+                None, comm_id, cpid, force=False, session_factory=SessionLocal
+            )
+            refreshed += 1
         except Exception as exc:
             had_error = True
             last_err = str(exc)
@@ -181,14 +182,7 @@ async def stop_background_scheduler() -> None:
     _login_tasks.clear()
 
 
-def schedule_stale_refresh_for_login(linked_steam_id64: str | None) -> bool:
-    """
-    Triggered on login when the signed-in user's linked SteamID64 maps to a stale community player.
-    Deduplicated via refresh_coordinator single-flight and 24h staleness threshold.
-    """
-    if not linked_steam_id64 or _scheduler_disabled():
-        return False
-
+def _find_stale_login_target(linked_steam_id64: str) -> tuple[str, str] | None:
     with SessionLocal() as db:
         comm = player_service.get_or_create_default_community(db)
         cp = db.scalar(
@@ -202,21 +196,53 @@ def schedule_stale_refresh_for_login(linked_steam_id64: str | None) -> bool:
             )
         )
         if not cp:
-            return False
-        stale = cp.id in set(_stale_player_ids(db, comm.id))
-        if not stale:
-            return False
-        comm_id, cp_id = comm.id, cp.id
+            return None
+        if cp.id not in set(_stale_player_ids(db, comm.id)):
+            return None
+        return comm.id, cp.id
+
+
+def _spawn_login_refresh_task(comm_id: str, cp_id: str) -> bool:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
 
     async def _run():
         try:
             await asyncio.sleep(random.uniform(0.2, 0.8))
-            with SessionLocal() as db:
-                await player_service.refresh_player_profile(db, comm_id, cp_id, force=False)
+            await player_service.refresh_player_profile(
+                None, comm_id, cp_id, force=False, session_factory=SessionLocal
+            )
         except Exception:
             pass
 
-    task = asyncio.create_task(_run(), name=f"login-stale-refresh-{cp_id}")
+    task = loop.create_task(_run(), name=f"login-stale-refresh-{cp_id}")
     _login_tasks.add(task)
     task.add_done_callback(lambda t: _login_tasks.discard(t))
     return True
+
+
+def schedule_stale_refresh_for_login(linked_steam_id64: str | None) -> bool:
+    """
+    Triggered on login when the signed-in user's linked SteamID64 maps to a stale community player.
+    Deduplicated via refresh_coordinator single-flight and 24h staleness threshold.
+    """
+    if not linked_steam_id64 or _scheduler_disabled():
+        return False
+    target = _find_stale_login_target(linked_steam_id64)
+    if not target:
+        return False
+    return _spawn_login_refresh_task(*target)
+
+
+async def schedule_stale_refresh_for_login_async(linked_steam_id64: str | None) -> bool:
+    """Async login helper that offloads stale-player DB lookup onto a worker thread."""
+    if not linked_steam_id64 or _scheduler_disabled():
+        return False
+    from starlette.concurrency import run_in_threadpool
+
+    target = await run_in_threadpool(_find_stale_login_target, linked_steam_id64)
+    if not target:
+        return False
+    return _spawn_login_refresh_task(*target)

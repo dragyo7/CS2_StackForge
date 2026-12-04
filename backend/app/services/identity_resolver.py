@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
+
+from app.database import open_session_scope
 
 from app.models import CommunityPlayer, Player, PlayerExternalIdentity
 from app.providers.cswatch import CSWatchProvider
@@ -59,7 +62,7 @@ def upsert_external_identity(
 
 
 async def resolve_identifier(
-    db: Session,
+    db: Session | None,
     community_id: str,
     raw_query: str,
     discover_providers: bool = True,
@@ -67,6 +70,7 @@ async def resolve_identifier(
     leetify_provider: LeetifyProvider | None = None,
     faceit_provider: FaceitProvider | None = None,
     cswatch_provider: CSWatchProvider | None = None,
+    session_factory=None,
 ) -> dict[str, Any]:
     """
     Universal player identity resolver.
@@ -123,53 +127,55 @@ async def resolve_identifier(
         message = f"Canonical SteamID64 {resolved_steam_id64} extracted from {det.identifier_type}."
 
     # 3. Search existing community players (canonical SteamID64 + nickname/alias candidates)
-    cps = db.scalars(
-        select(CommunityPlayer)
-        .options(
-            joinedload(CommunityPlayer.player).joinedload(Player.aliases),
-            joinedload(CommunityPlayer.player).joinedload(Player.external_identities),
-        )
-        .where(CommunityPlayer.community_id == community_id, CommunityPlayer.is_active.is_(True))
-    ).unique().all()
-
     matched_existing: list[dict[str, Any]] = []
-    if resolved_steam_id64:
-        for cp in cps:
-            if cp.player.steam_id64 == resolved_steam_id64:
-                matched_existing.append(
-                    {
-                        "community_player_id": cp.id,
-                        "display_name": cp.display_name,
-                        "steam_id64": cp.player.steam_id64,
-                        "match_reason": "Canonical SteamID64 match",
-                        "confidence_state": "VERIFIED",
-                    }
-                )
-    else:
-        q_low = det.normalized_value.strip().lower()
-        for cp in cps:
-            p = cp.player
-            if not q_low:
-                continue
-            reasons = []
-            if q_low in cp.display_name.lower():
-                reasons.append("Community nickname")
-            if p.steam_persona_name and q_low in p.steam_persona_name.lower():
-                reasons.append("Steam persona")
-            if p.vanity_name and q_low == p.vanity_name.lower():
-                reasons.append("Steam vanity")
-            if any(q_low in a.alias_name.lower() for a in p.aliases):
-                reasons.append("Historical alias")
-            if reasons:
-                matched_existing.append(
-                    {
-                        "community_player_id": cp.id,
-                        "display_name": cp.display_name,
-                        "steam_id64": p.steam_id64,
-                        "match_reason": ", ".join(reasons) + " (display name match is CANDIDATE only)",
-                        "confidence_state": "CANDIDATE",
-                    }
-                )
+    with open_session_scope(db, session_factory) as s:
+        cps = s.scalars(
+            select(CommunityPlayer)
+            .options(
+                joinedload(CommunityPlayer.player).joinedload(Player.aliases),
+                joinedload(CommunityPlayer.player).joinedload(Player.external_identities),
+            )
+            .where(CommunityPlayer.community_id == community_id, CommunityPlayer.is_active.is_(True))
+        ).unique().all()
+
+        if resolved_steam_id64:
+            for cp in cps:
+                if cp.player.steam_id64 == resolved_steam_id64:
+                    matched_existing.append(
+                        {
+                            "community_player_id": cp.id,
+                            "display_name": cp.display_name,
+                            "steam_id64": cp.player.steam_id64,
+                            "match_reason": "Canonical SteamID64 match",
+                            "confidence_state": "VERIFIED",
+                        }
+                    )
+        else:
+            q_low = det.normalized_value.strip().lower()
+            for cp in cps:
+                p = cp.player
+                if not q_low:
+                    continue
+                reasons = []
+                if q_low in cp.display_name.lower():
+                    reasons.append("Community nickname")
+                if p.steam_persona_name and q_low in p.steam_persona_name.lower():
+                    reasons.append("Steam persona")
+                if p.vanity_name and q_low == p.vanity_name.lower():
+                    reasons.append("Steam vanity")
+                if any(q_low in a.alias_name.lower() for a in p.aliases):
+                    reasons.append("Historical alias")
+                if reasons:
+                    matched_existing.append(
+                        {
+                            "community_player_id": cp.id,
+                            "display_name": cp.display_name,
+                            "steam_id64": p.steam_id64,
+                            "match_reason": ", ".join(reasons) + " (display name match is CANDIDATE only)",
+                            "confidence_state": "CANDIDATE",
+                        }
+                    )
+    if not resolved_steam_id64:
         if matched_existing:
             confidence_state = "CANDIDATE"
             message = f"Found {len(matched_existing)} candidate player(s) by name/alias. Confirm manually — names alone never auto-merge."
@@ -197,7 +203,11 @@ async def resolve_identifier(
             }
         )
 
-        lt = await leetify.fetch_by_steam_id64(resolved_steam_id64, include_matches=False)
+        lt, cw, fc = await asyncio.gather(
+            leetify.fetch_by_steam_id64(resolved_steam_id64, include_matches=False),
+            cswatch.fetch_player(resolved_steam_id64),
+            faceit.fetch_by_steam_id64(resolved_steam_id64),
+        )
         provider_discoveries.append(
             {
                 "provider": "leetify",
@@ -211,8 +221,6 @@ async def resolve_identifier(
                 "faceit_elo": (lt.data or {}).get("faceit_elo"),
             }
         )
-
-        cw = await cswatch.fetch_player(resolved_steam_id64)
         provider_discoveries.append(
             {
                 "provider": "cswatch",
@@ -226,8 +234,6 @@ async def resolve_identifier(
                 "risk_level": (cw.data or {}).get("risk_level"),
             }
         )
-
-        fc = await faceit.fetch_by_steam_id64(resolved_steam_id64)
         provider_discoveries.append(
             {
                 "provider": "faceit",

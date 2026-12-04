@@ -72,18 +72,27 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const shareSlug = params.get('share');
-    if (shareSlug) {
-      api
-        .getSharedLineup(shareSlug)
-        .then((res) => {
-          setSharedView({ roomTitle: res.room_title, lineup: res.lineup });
-        })
-        .catch(() => setErrorMsg('Shared lineup not found.'))
-        .finally(() => setLoading(false));
-    }
-    loadAll();
+    let active = true;
+    const init = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const shareSlug = params.get('share');
+      const sharePromise = shareSlug
+        ? api
+            .getSharedLineup(shareSlug)
+            .then((res) => {
+              if (active) setSharedView({ roomTitle: res.room_title, lineup: res.lineup });
+            })
+            .catch(() => {
+              if (active) setErrorMsg('Shared lineup not found.');
+            })
+        : Promise.resolve();
+      await Promise.all([sharePromise, loadAll()]);
+      if (active) setLoading(false);
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleOpenShareSlug = async (slug: string) => {
@@ -155,9 +164,10 @@ export const App: React.FC = () => {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div
-          className="brand"
-          style={{ cursor: 'pointer' }}
+        <button
+          type="button"
+          className="brand link-btn"
+          style={{ textDecoration: 'none', color: 'inherit' }}
           onClick={() => {
             setSharedView(null);
             setTab('landing');
@@ -168,12 +178,14 @@ export const App: React.FC = () => {
             <div className="brand-title">StackForge</div>
             <div className="brand-sub">CS2 Private 5v5 Intelligence • Random Maps</div>
           </div>
-        </div>
+        </button>
 
         {!authGateActive && (
-        <nav className="nav-tabs" style={{ flexWrap: 'wrap' }}>
+        <nav className="nav-tabs" aria-label="Primary navigation" style={{ flexWrap: 'wrap' }}>
           <button
+            type="button"
             className={`nav-tab ${tab === 'dashboard' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'dashboard' && !sharedView ? 'page' : undefined}
             onClick={() => {
               setSharedView(null);
               setTab('dashboard');
@@ -182,7 +194,9 @@ export const App: React.FC = () => {
             <LayoutDashboard size={15} /> Dashboard
           </button>
           <button
+            type="button"
             className={`nav-tab ${tab === 'room' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'room' && !sharedView ? 'page' : undefined}
             onClick={() => {
               setSharedView(null);
               setTab('room');
@@ -191,7 +205,9 @@ export const App: React.FC = () => {
             <Swords size={15} /> Match Room
           </button>
           <button
+            type="button"
             className={`nav-tab ${tab === 'players' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'players' && !sharedView ? 'page' : undefined}
             onClick={() => {
               setSharedView(null);
               setTab('players');
@@ -200,7 +216,9 @@ export const App: React.FC = () => {
             <Users size={15} /> Players ({players.length})
           </button>
           <button
+            type="button"
             className={`nav-tab ${tab === 'stats' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'stats' && !sharedView ? 'page' : undefined}
             onClick={() => {
               setSharedView(null);
               setTab('stats');
@@ -209,7 +227,9 @@ export const App: React.FC = () => {
             <Activity size={15} /> Player Stats
           </button>
           <button
+            type="button"
             className={`nav-tab ${tab === 'cards' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'cards' && !sharedView ? 'page' : undefined}
             onClick={() => {
               setSharedView(null);
               setTab('cards');
@@ -220,7 +240,9 @@ export const App: React.FC = () => {
           {canAdmin && (
             <>
               <button
+                type="button"
                 className={`nav-tab ${tab === 'trust' && !sharedView ? 'active' : ''}`}
+                aria-current={tab === 'trust' && !sharedView ? 'page' : undefined}
                 onClick={() => {
                   setSharedView(null);
                   setTab('trust');
@@ -229,7 +251,9 @@ export const App: React.FC = () => {
                 <Shield size={15} /> Trust Watch
               </button>
               <button
+                type="button"
                 className={`nav-tab ${tab === 'ops' && !sharedView ? 'active' : ''}`}
+                aria-current={tab === 'ops' && !sharedView ? 'page' : undefined}
                 onClick={() => {
                   setSharedView(null);
                   setTab('ops');
@@ -273,9 +297,9 @@ export const App: React.FC = () => {
 
       <main className="main-content">
         {errorMsg && (
-          <div className="alert alert-danger" style={{ marginBottom: '1rem' }}>
+          <div className="alert alert-danger" role="alert" style={{ marginBottom: '1rem' }}>
             <span>{errorMsg}</span>
-            <button className="btn btn-xs" onClick={() => setErrorMsg(null)}>
+            <button type="button" className="btn btn-xs" onClick={() => setErrorMsg(null)}>
               Dismiss
             </button>
           </div>
@@ -359,8 +383,9 @@ export const App: React.FC = () => {
           <div className="stack">
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <div className="row">
-                <span className="small muted">Active Room:</span>
+                <label htmlFor="active-room-select" className="small muted">Active Room:</label>
                 <select
+                  id="active-room-select"
                   className="select"
                   style={{ width: '240px' }}
                   value={activeRoom.id}
@@ -376,6 +401,7 @@ export const App: React.FC = () => {
               <form onSubmit={handleCreateRoom} className="row">
                 <input
                   className="input"
+                  aria-label="New match room title"
                   style={{ width: '190px' }}
                   placeholder="New room title..."
                   value={newRoomTitle}
@@ -387,6 +413,7 @@ export const App: React.FC = () => {
               </form>
             </div>
             <MatchRoomView
+              key={activeRoom.id}
               room={activeRoom}
               players={players}
               onRoomUpdated={handleRoomUpdated}

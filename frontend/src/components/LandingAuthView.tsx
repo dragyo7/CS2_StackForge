@@ -118,8 +118,9 @@ export const LandingAuthView: React.FC<Props> = ({
             ) : (
               <form onSubmit={handleSubmit} className="stack" style={{ gap: '0.55rem' }}>
                 <div>
-                  <label className="field-label">Email</label>
+                  <label htmlFor="auth-email" className="field-label">Email</label>
                   <input
+                    id="auth-email"
                     className="input"
                     type="email"
                     required
@@ -130,8 +131,9 @@ export const LandingAuthView: React.FC<Props> = ({
                 </div>
                 {mode === 'signup' && (
                   <div>
-                    <label className="field-label">Display Handle</label>
+                    <label htmlFor="auth-username" className="field-label">Display Handle</label>
                     <input
+                      id="auth-username"
                       className="input"
                       required
                       value={username}
@@ -141,8 +143,9 @@ export const LandingAuthView: React.FC<Props> = ({
                   </div>
                 )}
                 <div>
-                  <label className="field-label">Password (8+ chars)</label>
+                  <label htmlFor="auth-password" className="field-label">Password (8+ chars)</label>
                   <input
+                    id="auth-password"
                     className="input"
                     type="password"
                     minLength={8}

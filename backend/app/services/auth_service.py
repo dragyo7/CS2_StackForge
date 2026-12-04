@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
+import os
 import secrets
 import threading
 from collections import defaultdict
@@ -13,7 +15,6 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import is_auth_required
-from app.database import get_db
 from app.models import User, UserSession
 
 SESSION_TTL_DAYS = 14
@@ -75,22 +76,75 @@ def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def _client_key(request: Request | None, scope: str) -> str:
+def _trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    raw = (os.getenv("STACKFORGE_TRUSTED_PROXIES") or "").strip()
+    if not raw and (
+        (os.getenv("RENDER") or "").strip().lower() == "true"
+        or bool((os.getenv("RENDER_EXTERNAL_URL") or "").strip())
+    ):
+        raw = "10.0.0.0/8,172.16.0.0/12,100.64.0.0/10,127.0.0.1/32,::1/128"
+    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for part in raw.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(p, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_trusted_proxy(host: str | None) -> bool:
+    if not host:
+        return False
+    nets = _trusted_proxy_networks()
+    if not nets:
+        return False
+    try:
+        addr = ipaddress.ip_address(host.strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in nets)
+
+
+def extract_client_ip(request: Request | None) -> str:
     host = "local"
     if request and request.client and request.client.host:
-        host = request.client.host
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip() if request else ""
-    return f"{scope}:{forwarded or host}"
+        host = request.client.host.strip()
+    if request and _is_trusted_proxy(host):
+        xff = request.headers.get("x-forwarded-for", "")
+        hops = [h.strip() for h in xff.split(",") if h.strip()]
+        # Walk right-to-left past known trusted proxy hops; never trust arbitrary leftmost XFF values.
+        for hop in reversed(hops):
+            if not _is_trusted_proxy(hop):
+                return hop
+        if hops:
+            return hops[0]
+    return host
+
+
+def _client_key(request: Request | None, scope: str) -> str:
+    return f"{scope}:{extract_client_ip(request)}"
+
+
+def _prune_bucket_store(store: dict[str, list[datetime]], cutoff: datetime) -> None:
+    stale_keys = [k for k, vals in store.items() if not any(t > cutoff for t in vals)]
+    for k in stale_keys:
+        store.pop(k, None)
 
 
 def check_rate_limit(bucket_key: str, *, max_calls: int, window_seconds: int, detail: str) -> None:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=window_seconds)
-    recent = [t for t in _ENDPOINT_RATE_BUCKETS[bucket_key] if t > cutoff]
-    _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
+    if len(_ENDPOINT_RATE_BUCKETS) > 512:
+        _prune_bucket_store(_ENDPOINT_RATE_BUCKETS, cutoff)
+    recent = [t for t in _ENDPOINT_RATE_BUCKETS.get(bucket_key, []) if t > cutoff]
     if len(recent) >= max_calls:
+        _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
         raise HTTPException(status_code=429, detail=detail)
     recent.append(now)
+    _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
 
 
 def clear_rate_limits_for_tests() -> None:
@@ -98,14 +152,17 @@ def clear_rate_limits_for_tests() -> None:
     _ENDPOINT_RATE_BUCKETS.clear()
 
 
-def _check_login_rate_limit(email_key: str) -> None:
+def _check_login_rate_limit(login_key: str) -> None:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(minutes=5)
-    recent = [t for t in _LOGIN_ATTEMPTS[email_key] if t > cutoff]
-    _LOGIN_ATTEMPTS[email_key] = recent
+    if len(_LOGIN_ATTEMPTS) > 512:
+        _prune_bucket_store(_LOGIN_ATTEMPTS, cutoff)
+    recent = [t for t in _LOGIN_ATTEMPTS.get(login_key, []) if t > cutoff]
     if len(recent) >= 10:
+        _LOGIN_ATTEMPTS[login_key] = recent
         raise HTTPException(status_code=429, detail="Too many login attempts. Try again in 5 minutes.")
     recent.append(now)
+    _LOGIN_ATTEMPTS[login_key] = recent
 
 
 def has_any_user(db: Session) -> bool:
@@ -142,13 +199,14 @@ def signup_user(db: Session, email: str, username: str, password: str) -> tuple[
         return user, token
 
 
-def login_user(db: Session, email: str, password: str) -> tuple[User, str]:
+def login_user(db: Session, email: str, password: str, *, client_ip: str = "local") -> tuple[User, str]:
     clean_email = email.strip().lower()
-    _check_login_rate_limit(clean_email)
+    attempt_key = f"{client_ip}:{clean_email}"
+    _check_login_rate_limit(attempt_key)
     user = db.scalar(select(User).where(User.email == clean_email, User.is_active.is_(True)))
     if not user or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
-    _LOGIN_ATTEMPTS.pop(clean_email, None)
+    _LOGIN_ATTEMPTS.pop(attempt_key, None)
     token = _create_session(db, user.id)
     db.commit()
     return user, token
@@ -165,13 +223,21 @@ def _create_session(db: Session, user_id: str) -> str:
     return raw
 
 
+def is_secure_request(request: Request | None = None) -> bool:
+    if request is None:
+        return False
+    if request.url.scheme == "https":
+        return True
+    client_host = request.client.host if request.client else None
+    if _is_trusted_proxy(client_host):
+        return request.headers.get("x-forwarded-proto", "").lower() == "https"
+    return False
+
+
 def issue_auth_cookies(response: Response, raw_token: str, request: Request | None = None) -> str:
     """Sets HttpOnly session cookie + non-HttpOnly double-submit CSRF token cookie cleanly."""
     csrf_token = secrets.token_urlsafe(24)
-    is_secure = request is not None and (
-        request.url.scheme == "https"
-        or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    )
+    is_secure = is_secure_request(request)
     max_age = SESSION_TTL_DAYS * 86400
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -194,9 +260,10 @@ def issue_auth_cookies(response: Response, raw_token: str, request: Request | No
     return csrf_token
 
 
-def clear_auth_cookies(response: Response) -> None:
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
-    response.delete_cookie(CSRF_COOKIE_NAME, path="/")
+def clear_auth_cookies(response: Response, request: Request | None = None) -> None:
+    is_secure = is_secure_request(request)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", samesite="lax", httponly=True, secure=is_secure)
+    response.delete_cookie(CSRF_COOKIE_NAME, path="/", samesite="lax", httponly=False, secure=is_secure)
 
 
 def logout_token(db: Session, raw_token: str | None) -> None:
@@ -268,22 +335,25 @@ def _enforce_csrf_if_cookie(request: Request, auth_source: str) -> None:
 def get_current_principal(
     request: Request,
     authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
 ) -> Principal:
     raw, src = extract_session_token(request=request, authorization=authorization)
     if raw is not None or src == "bearer":
-        user = _lookup_session_user(db, raw or "")
-        if not user:
-            raise HTTPException(status_code=401, detail="Invalid or expired authentication session.")
+        from app.database import request_db_session
+
+        with request_db_session(request) as db:
+            user = _lookup_session_user(db, raw or "")
+            if not user:
+                raise HTTPException(status_code=401, detail="Invalid or expired authentication session.")
+            principal = Principal(
+                id=user.id,
+                email=user.email,
+                username=user.username,
+                role=user.role.upper(),
+                linked_steam_id64=user.linked_steam_id64,
+                is_local_dev_bypass=False,
+            )
         _enforce_csrf_if_cookie(request, src)
-        return Principal(
-            id=user.id,
-            email=user.email,
-            username=user.username,
-            role=user.role.upper(),
-            linked_steam_id64=user.linked_steam_id64,
-            is_local_dev_bypass=False,
-        )
+        return principal
 
     if is_auth_required():
         raise HTTPException(

@@ -371,9 +371,13 @@ export const PlayerRegistryView: React.FC<Props> = ({
                     <td style={{ padding: '0.45rem 0.5rem' }}>
                       <div className="row" style={{ gap: '0.45rem' }}>
                         <PlayerAvatar name={p.display_name} avatarUrl={p.avatar_url} role={p.primary_role} size={24} />
-                        <strong style={{ cursor: onOpenProfile ? 'pointer' : 'default' }} onClick={() => onOpenProfile?.(p.id)}>
-                          {p.display_name}
-                        </strong>
+                        {onOpenProfile ? (
+                          <button type="button" className="link-btn" onClick={() => onOpenProfile(p.id)}>
+                            {p.display_name}
+                          </button>
+                        ) : (
+                          <strong>{p.display_name}</strong>
+                        )}
                       </div>
                     </td>
                     <td className="mono" style={{ padding: '0.45rem 0.5rem' }}>
@@ -546,8 +550,9 @@ export const PlayerRegistryView: React.FC<Props> = ({
             <form onSubmit={handleSavePlayer} className="stack">
               <div className="form-grid">
                 <div>
-                  <label className="field-label">Display Name / Nickname *</label>
+                  <label htmlFor="reg-display-name" className="field-label">Display Name / Nickname *</label>
                   <input
+                    id="reg-display-name"
                     className="input"
                     required
                     value={displayName}
@@ -556,8 +561,9 @@ export const PlayerRegistryView: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="field-label">SteamID64 or Profile URL (optional)</label>
+                  <label htmlFor="reg-steam-input" className="field-label">SteamID64 or Profile URL (optional)</label>
                   <input
+                    id="reg-steam-input"
                     className="input mono"
                     value={steamInput}
                     onChange={(e) => setSteamInput(e.target.value)}
@@ -565,8 +571,9 @@ export const PlayerRegistryView: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="field-label">Primary Role</label>
+                  <label htmlFor="reg-primary-role" className="field-label">Primary Role</label>
                   <select
+                    id="reg-primary-role"
                     className="select"
                     value={primaryRole}
                     onChange={(e) => setPrimaryRole(e.target.value as RoleType | '')}

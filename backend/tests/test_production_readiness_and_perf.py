@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import tempfile
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +15,7 @@ from app.migrations import run_migrations
 from app.optimizer.engine import optimize_teams
 from app.optimizer.normalizer import PlayerInput
 from app.providers.base import ProviderResult
-from app.services import player_service, refresh_coordinator, secrets_service
+from app.services import player_service, refresh_coordinator
 from app.schemas import PlayerCreate
 
 

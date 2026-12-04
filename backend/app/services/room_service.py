@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from app.models import (
     MatchResult,
     MatchRoom,
     MatchRoomPlayer,
+    PlayerStatSnapshot,
     TeamConstraint,
     TeamGeneration,
 )
@@ -68,7 +70,71 @@ def _load_room(db: Session, community_id: str, room_id: str) -> MatchRoom:
     return room
 
 
-def _to_proposal_out(gen: TeamGeneration) -> ProposalOut:
+_RESTRICTED_STATS_SNAPSHOT_FIELDS = (
+    "premier_rating",
+    "faceit_elo",
+    "faceit_level",
+    "leetify_rating",
+    "aim_rating",
+    "utility_rating",
+    "positioning_rating",
+    "preaim",
+    "reaction_time_ms",
+    "spotted_accuracy",
+    "spray_accuracy",
+    "hs_pct",
+    "recent_form",
+    "normalized_strength",
+    "strength_band",
+    "adr",
+    "kd_ratio",
+    "kast",
+    "opening_duel_pct",
+    "trade_kills_per_match",
+    "traded_deaths_pct",
+    "utility_damage_per_round",
+    "flash_assists_per_round",
+    "enemies_flashed_per_round",
+    "clutch_win_pct",
+    "consistency_score",
+    "win_rate",
+    "stats_sample_size",
+)
+
+
+def _redact_input_snapshot(
+    raw_snapshot: list[dict[str, Any]],
+    hydrated_by_cp_id: dict[str, Any],
+    viewer_is_admin: bool,
+) -> list[dict[str, Any]]:
+    if viewer_is_admin:
+        return raw_snapshot
+    redacted: list[dict[str, Any]] = []
+    for item in raw_snapshot:
+        entry = dict(item)
+        cp_out = hydrated_by_cp_id.get(entry.get("id"))
+        priv_hidden = cp_out is None or cp_out.profile_visibility == "PRIVATE"
+        stats_hidden = priv_hidden or cp_out.stats_visibility == "HOST_ONLY"
+        if priv_hidden:
+            entry["steam_id64"] = None
+        if stats_hidden:
+            for fld in _RESTRICTED_STATS_SNAPSHOT_FIELDS:
+                if fld in entry:
+                    entry[fld] = None
+            if "dimension_scores" in entry:
+                entry["dimension_scores"] = {}
+        redacted.append(entry)
+    return redacted
+
+
+def _to_proposal_out(
+    gen: TeamGeneration,
+    hydrated_by_cp_id: dict[str, Any] | None = None,
+    *,
+    viewer_is_admin: bool = True,
+) -> ProposalOut:
+    raw_snap = json.loads(gen.input_snapshot_json)
+    safe_snap = _redact_input_snapshot(raw_snap, hydrated_by_cp_id or {}, viewer_is_admin)
     return ProposalOut(
         id=gen.id,
         room_id=gen.room_id,
@@ -89,7 +155,7 @@ def _to_proposal_out(gen: TeamGeneration) -> ProposalOut:
         objective_components=json.loads(gen.objective_components_json),
         explanation=json.loads(gen.explanation_json),
         alternatives=[ProposalAlternativeOut(**a) for a in json.loads(gen.alternatives_json)],
-        input_snapshot=json.loads(gen.input_snapshot_json),
+        input_snapshot=safe_snap,
         constraints_snapshot=json.loads(gen.constraints_snapshot_json),
         feedback=[
             FeedbackOut(
@@ -129,18 +195,23 @@ def _to_finalized_out(fin: FinalizedLineup, prop: TeamGeneration) -> FinalizedLi
     )
 
 
-def to_room_out(db: Session, room: MatchRoom) -> MatchRoomOut:
+def _assemble_room_out(
+    room: MatchRoom,
+    hydrated_by_cp_id: dict[str, Any],
+    fin_by_room: dict[str, FinalizedLineup],
+    result_by_room: dict[str, MatchResult],
+    *,
+    viewer_is_admin: bool = True,
+) -> MatchRoomOut:
     sorted_entries = sorted(room.roster_entries, key=lambda r: r.slot_order)
-    hydrated_players = to_players_out_batch(
-        db, room.community_id, [entry.community_player for entry in sorted_entries]
-    )
     roster = [
         RoomPlayerOut(
             slot_order=entry.slot_order,
             locked_team=entry.locked_team,
-            player=p_out,
+            player=hydrated_by_cp_id[entry.community_player_id],
         )
-        for entry, p_out in zip(sorted_entries, hydrated_players)
+        for entry in sorted_entries
+        if entry.community_player_id in hydrated_by_cp_id
     ]
     constraints = [
         PairConstraintOut(
@@ -151,9 +222,12 @@ def to_room_out(db: Session, room: MatchRoom) -> MatchRoomOut:
         )
         for c in room.constraints
     ]
-    proposals = [_to_proposal_out(g) for g in sorted(room.proposals, key=lambda g: g.proposal_number, reverse=True)]
+    proposals = [
+        _to_proposal_out(g, hydrated_by_cp_id, viewer_is_admin=viewer_is_admin)
+        for g in sorted(room.proposals, key=lambda g: g.proposal_number, reverse=True)
+    ]
     fin_out: FinalizedLineupOut | None = None
-    fin = db.scalar(select(FinalizedLineup).where(FinalizedLineup.room_id == room.id))
+    fin = fin_by_room.get(room.id)
     if fin:
         prop = next((p for p in room.proposals if p.id == fin.generation_id), None)
         if prop:
@@ -161,7 +235,7 @@ def to_room_out(db: Session, room: MatchRoom) -> MatchRoomOut:
 
     from app.services.match_result_service import to_match_result_out
 
-    res_row = db.scalar(select(MatchResult).where(MatchResult.room_id == room.id))
+    res_row = result_by_room.get(room.id)
     res_out = to_match_result_out(res_row) if res_row else None
 
     return MatchRoomOut(
@@ -183,7 +257,24 @@ def to_room_out(db: Session, room: MatchRoom) -> MatchRoomOut:
     )
 
 
-def list_rooms(db: Session, community_id: str) -> list[MatchRoomOut]:
+def to_room_out(db: Session, room: MatchRoom, *, viewer_is_admin: bool = True) -> MatchRoomOut:
+    sorted_entries = sorted(room.roster_entries, key=lambda r: r.slot_order)
+    hydrated_players = to_players_out_batch(
+        db, room.community_id, [entry.community_player for entry in sorted_entries], viewer_is_admin=viewer_is_admin
+    )
+    hydrated_by_cp_id = {p.id: p for p in hydrated_players}
+    fin = db.scalar(select(FinalizedLineup).where(FinalizedLineup.room_id == room.id))
+    res_row = db.scalar(select(MatchResult).where(MatchResult.room_id == room.id))
+    return _assemble_room_out(
+        room,
+        hydrated_by_cp_id,
+        {room.id: fin} if fin else {},
+        {room.id: res_row} if res_row else {},
+        viewer_is_admin=viewer_is_admin,
+    )
+
+
+def list_rooms(db: Session, community_id: str, *, viewer_is_admin: bool = True) -> list[MatchRoomOut]:
     rooms = db.scalars(
         select(MatchRoom)
         .options(
@@ -196,7 +287,34 @@ def list_rooms(db: Session, community_id: str) -> list[MatchRoomOut]:
         .where(MatchRoom.community_id == community_id)
         .order_by(MatchRoom.updated_at.desc())
     ).unique().all()
-    return [to_room_out(db, r) for r in rooms]
+    if not rooms:
+        return []
+
+    room_ids = [r.id for r in rooms]
+    unique_cps_map: dict[str, CommunityPlayer] = {}
+    for r in rooms:
+        for entry in r.roster_entries:
+            if entry.community_player is not None:
+                unique_cps_map.setdefault(entry.community_player_id, entry.community_player)
+
+    hydrated_players = (
+        to_players_out_batch(db, community_id, list(unique_cps_map.values()), viewer_is_admin=viewer_is_admin)
+        if unique_cps_map
+        else []
+    )
+    hydrated_by_cp_id = {p.id: p for p in hydrated_players}
+    fin_by_room = {
+        fin.room_id: fin
+        for fin in db.scalars(select(FinalizedLineup).where(FinalizedLineup.room_id.in_(room_ids))).all()
+    }
+    result_by_room = {
+        mr.room_id: mr
+        for mr in db.scalars(select(MatchResult).where(MatchResult.room_id.in_(room_ids))).all()
+    }
+    return [
+        _assemble_room_out(r, hydrated_by_cp_id, fin_by_room, result_by_room, viewer_is_admin=viewer_is_admin)
+        for r in rooms
+    ]
 
 
 def create_room(db: Session, community_id: str, title: str) -> MatchRoomOut:
@@ -216,8 +334,8 @@ def create_room(db: Session, community_id: str, title: str) -> MatchRoomOut:
     return to_room_out(db, _load_room(db, community_id, room.id))
 
 
-def get_room(db: Session, community_id: str, room_id: str) -> MatchRoomOut:
-    return to_room_out(db, _load_room(db, community_id, room_id))
+def get_room(db: Session, community_id: str, room_id: str, *, viewer_is_admin: bool = True) -> MatchRoomOut:
+    return to_room_out(db, _load_room(db, community_id, room_id), viewer_is_admin=viewer_is_admin)
 
 
 def set_room_roster(db: Session, community_id: str, room_id: str, player_ids: list[str]) -> MatchRoomOut:
@@ -349,12 +467,22 @@ def _build_player_inputs(db: Session, room: MatchRoom) -> tuple[list[PlayerInput
     snapshot: list[dict] = []
     locked_a: set[str] = set()
     locked_b: set[str] = set()
-    now = datetime.now(timezone.utc)
 
-    for entry in sorted(room.roster_entries, key=lambda r: r.slot_order):
+    sorted_entries = sorted(room.roster_entries, key=lambda r: r.slot_order)
+    player_ids = list({e.community_player.player_id for e in sorted_entries if e.community_player is not None})
+    stat_rows_by_pid: dict[str, list[PlayerStatSnapshot]] = {pid: [] for pid in player_ids}
+    if player_ids:
+        for st in db.scalars(
+            select(PlayerStatSnapshot)
+            .where(PlayerStatSnapshot.player_id.in_(player_ids))
+            .order_by(PlayerStatSnapshot.captured_at.desc())
+        ).all():
+            stat_rows_by_pid[st.player_id].append(st)
+
+    for entry in sorted_entries:
         cp = entry.community_player
         p = cp.player
-        pin, eff = build_player_input(db, cp)
+        pin, eff = build_player_input(db, cp, prefetched_stat_rows=stat_rows_by_pid.get(p.id, []))
         inputs.append(pin)
         norm = normalize_player(pin)
         snapshot.append(
@@ -780,7 +908,13 @@ def restore_proposal(db: Session, community_id: str, room_id: str, generation_id
 
 
 def add_feedback(
-    db: Session, community_id: str, room_id: str, generation_id: str, payload: FeedbackCreate
+    db: Session,
+    community_id: str,
+    room_id: str,
+    generation_id: str,
+    payload: FeedbackCreate,
+    *,
+    viewer_is_admin: bool = True,
 ) -> MatchRoomOut:
     room = _load_room(db, community_id, room_id)
     gen = next((p for p in room.proposals if p.id == generation_id), None)
@@ -801,7 +935,7 @@ def add_feedback(
         room.status = "REVIEWING"
     room.version += 1
     db.commit()
-    return to_room_out(db, _load_room(db, community_id, room.id))
+    return to_room_out(db, _load_room(db, community_id, room.id), viewer_is_admin=viewer_is_admin)
 
 
 def resolve_feedback(

@@ -53,10 +53,22 @@ class FaceitProvider:
 
     BASE_URL = "https://open.faceit.com/data/v4"
 
-    def __init__(self, api_key: str | None = None, timeout: float | None = None):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        timeout: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         settings = get_settings()
         self.api_key = api_key if api_key is not None else (get_secret("faceit") or settings.faceit_api_key)
         self.timeout = timeout if timeout is not None else settings.provider_timeout_seconds
+        self.transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        kwargs: dict = {"timeout": self.timeout}
+        if self.transport is not None:
+            kwargs["transport"] = self.transport
+        return httpx.AsyncClient(**kwargs)
 
     @property
     def is_configured(self) -> bool:
@@ -70,7 +82,7 @@ class FaceitProvider:
                 summary="FACEIT API key not configured.",
             )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.get(
                     f"{self.BASE_URL}/players",
                     params={"nickname": nickname},
@@ -112,7 +124,7 @@ class FaceitProvider:
                 summary="FACEIT API key not configured.",
             )
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = await client.get(
                     f"{self.BASE_URL}/players",
                     params={"game": "cs2", "game_player_id": steam_id64},
@@ -181,10 +193,22 @@ class LeetifyProvider:
 
     BASE_URL = "https://api-public.cs-prod.leetify.com"
 
-    def __init__(self, api_key: str | None = None, timeout: float | None = None):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        timeout: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         settings = get_settings()
         self.api_key = api_key if api_key is not None else (get_secret("leetify") or settings.leetify_api_key)
         self.timeout = timeout if timeout is not None else max(settings.provider_timeout_seconds, 6.0)
+        self.transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        kwargs: dict = {"timeout": self.timeout}
+        if self.transport is not None:
+            kwargs["transport"] = self.transport
+        return httpx.AsyncClient(**kwargs)
 
     @property
     def is_configured(self) -> bool:
@@ -204,7 +228,7 @@ class LeetifyProvider:
         try:
             import asyncio as _asyncio
 
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with self._client() as client:
                 resp = None
                 for attempt in range(3):
                     resp = await client.get(
@@ -219,7 +243,14 @@ class LeetifyProvider:
                         break
                     await _asyncio.sleep(wait_s)
 
-                assert resp is not None
+                if resp is None:
+                    return ProviderResult(
+                        provider="leetify",
+                        status="UNAVAILABLE",
+                        endpoint_category="profile_and_matches",
+                        player_identity=steam_id64,
+                        summary="Leetify request did not complete.",
+                    )
                 if resp.status_code == 404:
                     return ProviderResult(
                         provider="leetify",

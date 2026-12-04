@@ -381,3 +381,246 @@ def test_adversarial_concurrent_first_owner_expired_session_and_escalation(hoste
         assert me_stale.status_code == 200
         assert me_stale.json()["authenticated"] is False
         assert "stackforge_session=" in me_stale.headers.get("set-cookie", "")
+
+
+def test_a1_login_event_loop_safety_xss_visibility_secrets_and_proxy(hosted_client):
+    from datetime import datetime, timedelta, timezone
+    from starlette.requests import Request as StarletteRequest
+    from app.models import CommunityPlayer, Player, User, WatchlistEntry
+    from app.services import player_service, scheduler
+
+    client, TestSession = hosted_client
+
+    # Bootstrap OWNER and second MEMBER
+    owner = client.post(
+        "/api/auth/signup",
+        json={"email": "a1owner@stackforge.gg", "username": "A1Owner", "password": "OwnerPassword123"},
+    ).json()
+    member = client.post(
+        "/api/auth/signup",
+        json={"email": "a1member@stackforge.gg", "username": "A1Member", "password": "MemberPassword123"},
+    ).json()
+    owner_hdr = {"Authorization": f"Bearer {owner['token']}"}
+    member_hdr = {"Authorization": f"Bearer {member['token']}"}
+
+    # Seed players + link stale player to owner and login with LOCAL scheduler enabled
+    assert client.post("/api/players/seed-demo", headers=owner_hdr).status_code == 200
+    players = client.get("/api/players", headers=owner_hdr).json()
+    p0_id, p1_id = players[0]["id"], players[1]["id"]
+
+    with TestSession() as db:
+        u = db.query(User).filter(User.email == "a1owner@stackforge.gg").first()
+        assert u is not None
+        cp0 = db.query(CommunityPlayer).filter(CommunityPlayer.id == p0_id).first()
+        assert cp0 is not None
+        cp0.player.steam_id64 = "76561198000088801"
+        cp0.player.last_successful_refresh_at = datetime.now(timezone.utc) - timedelta(days=3)
+        u.linked_steam_id64 = "76561198000088801"
+        db.commit()
+
+    # Re-enable scheduler logic cleanly: login MUST work cleanly on async loop AND never crash in worker threads
+    with patch("app.services.scheduler._scheduler_disabled_reason", return_value=None):
+        lr = client.post(
+            "/api/auth/login",
+            json={"email": "a1owner@stackforge.gg", "password": "OwnerPassword123"},
+        )
+        assert lr.status_code == 200, lr.text
+        # Calling directly from sync thread with no running event loop must return False safely without crashing
+        assert scheduler.schedule_stale_refresh_for_login("76561198000088801") is False
+
+    # Stop any scheduled login task created in the loop
+    import asyncio
+    asyncio.run(scheduler.stop_background_scheduler())
+
+    # 2. Trust Watch source_url XSS rejection & category enforcement
+    for bad_url in ("javascript:alert(1)", "data:text/html,<script>1</script>", "ftp://example.com/demo"):
+        r_bad_rep = client.post(
+            "/api/trust/reports",
+            json={"community_player_id": p0_id, "summary": "Suspicious play", "source_url": bad_url},
+            headers=member_hdr,
+        )
+        assert r_bad_rep.status_code == 422
+        r_bad_watch = client.post(
+            "/api/trust/watchlist",
+            json={"community_player_id": p0_id, "reason": "Watch reason", "source_url": bad_url},
+            headers=owner_hdr,
+        )
+        assert r_bad_watch.status_code == 422
+
+    # MEMBER cannot forge OFFICIAL_ENFORCEMENT category
+    r_cat = client.post(
+        "/api/trust/reports",
+        json={
+            "community_player_id": p0_id,
+            "summary": "Member rep",
+            "category": "OFFICIAL_ENFORCEMENT",
+        },
+        headers=member_hdr,
+    )
+    assert r_cat.status_code == 422
+
+    # Valid https:// URL passes & legacy unsafe URLs are scrubbed on read
+    r_ok_watch = client.post(
+        "/api/trust/watchlist",
+        json={
+            "community_player_id": p0_id,
+            "reason": "Private moderator watch note",
+            "source_url": "https://csstats.gg/player/76561198000088801",
+        },
+        headers=owner_hdr,
+    )
+    assert r_ok_watch.status_code == 200
+    with TestSession() as db:
+        comm = player_service.get_or_create_default_community(db)
+        p0_row = db.query(Player).filter(Player.steam_id64 == "76561198000088801").first()
+        assert p0_row is not None
+        db.add(
+            WatchlistEntry(
+                community_id=comm.id,
+                player_id=p0_row.id,
+                status="WATCHING",
+                reason="Legacy bad link",
+                source_url="javascript:alert(2)",
+            )
+        )
+        db.commit()
+    ov = client.get("/api/trust/overview", headers=owner_hdr).json()
+    assert all(w["source_url"] is None or w["source_url"].startswith("https://") for w in ov["watchlist"])
+
+    # 3. Moderator watchlist & visibility enforcement for MEMBER vs OWNER
+    assert client.patch(
+        f"/api/players/{p0_id}/card-settings",
+        json={"stats_visibility": "HOST_ONLY"},
+        headers=owner_hdr,
+    ).status_code == 200
+    assert client.patch(
+        f"/api/players/{p1_id}/card-settings",
+        json={"profile_visibility": "PRIVATE"},
+        headers=owner_hdr,
+    ).status_code == 200
+
+    mem_list = client.get("/api/players", headers=member_hdr).json()
+    mem_p0 = next(x for x in mem_list if x["id"] == p0_id)
+    mem_p1 = next(x for x in mem_list if x["id"] == p1_id)
+    assert mem_p0["data_status"] == "RESTRICTED"
+    assert mem_p0["normalized_strength"] is None
+    assert mem_p0["latest_stats"] is None
+    assert mem_p0["trust_summary"] is None or mem_p0["trust_summary"]["watchlist_reason"] is None
+    assert mem_p1["steam_id64"] is None
+    assert mem_p1["data_status"] == "RESTRICTED"
+
+    # MEMBER search does not leak PRIVATE SteamID64 via ?q=
+    with TestSession() as db:
+        p1_row = db.query(CommunityPlayer).filter(CommunityPlayer.id == p1_id).first()
+        assert p1_row is not None
+        p1_sid = p1_row.player.steam_id64
+    if p1_sid:
+        mem_search = client.get(f"/api/players?q={p1_sid}", headers=member_hdr)
+        assert mem_search.status_code == 200
+        assert all(x["id"] != p1_id for x in mem_search.json())
+
+    # MEMBER profile checks
+    assert client.get(f"/api/players/{p1_id}/profile", headers=member_hdr).status_code == 403
+    mem_p0_prof = client.get(f"/api/players/{p0_id}/profile", headers=member_hdr)
+    assert mem_p0_prof.status_code == 200
+    assert mem_p0_prof.json()["stat_snapshots"] == []
+    assert mem_p0_prof.json()["match_records"] == []
+
+    # MEMBER room proposal snapshot + add_feedback response redaction
+    rm = client.post("/api/rooms", json={"title": "VisibilityRoom"}, headers=owner_hdr).json()
+    room_ids = [pl["id"] for pl in players[:10]]
+    assert (
+        client.put(
+            f"/api/rooms/{rm['id']}/roster",
+            json={"community_player_ids": room_ids},
+            headers=owner_hdr,
+        ).status_code
+        == 200
+    )
+    gen_res = client.post(
+        f"/api/rooms/{rm['id']}/generate", json={"seed": 42}, headers=owner_hdr
+    )
+    assert gen_res.status_code == 200
+    prop_id = gen_res.json()["proposals"][0]["id"]
+    mem_fb = client.post(
+        f"/api/rooms/{rm['id']}/proposals/{prop_id}/feedback",
+        json={"feedback_type": "OBJECTION", "reason": "Check redaction"},
+        headers=member_hdr,
+    )
+    assert mem_fb.status_code == 200
+    fb_body = mem_fb.json()
+    snap_p1 = next(x for x in fb_body["proposals"][0]["input_snapshot"] if x["id"] == p1_id)
+    assert snap_p1["steam_id64"] is None
+    assert snap_p1["normalized_strength"] is None
+    fb_roster_p0 = next(x["player"] for x in fb_body["roster"] if x["player"]["id"] == p0_id)
+    assert fb_roster_p0["trust_summary"] is None or fb_roster_p0["trust_summary"]["watchlist_reason"] is None
+
+    # OWNER retains full visibility
+    own_p0_prof = client.get(f"/api/players/{p0_id}/profile", headers=owner_hdr).json()
+    assert own_p0_prof["player"]["trust_summary"]["watchlist_reason"] == "Legacy bad link"
+    assert client.get(f"/api/players/{p1_id}/profile", headers=owner_hdr).status_code == 200
+
+    # 4. Secrets vault: reject b64:, block non-Windows without key, encrypt with Fernet when STACKFORGE_VAULT_KEY set
+    assert secrets_service._dpapi_unprotect("b64:c2VjcmV0X2tleQ==") is None
+    with patch("app.services.secrets_service.sys.platform", "linux"):
+        os.environ.pop("STACKFORGE_VAULT_KEY", None)
+        no_key_put = client.put(
+            "/api/settings/credentials/steam",
+            json={"api_key": "STEAM_TEST_KEY_12345678", "validate_live": False},
+            headers=owner_hdr,
+        )
+        assert no_key_put.status_code == 422
+        with patch.dict(os.environ, {"STACKFORGE_VAULT_KEY": "test-fernet-master-passphrase"}):
+            ok_put = client.put(
+                "/api/settings/credentials/steam",
+                json={"api_key": "STEAM_TEST_KEY_12345678", "validate_live": False},
+                headers=owner_hdr,
+            )
+            assert ok_put.status_code == 200
+            raw_disk = secrets_service._read_vault()
+            assert raw_disk["steam"].startswith("fernet:")
+            assert not raw_disk["steam"].startswith("b64:")
+            assert secrets_service.get_secret("steam") == "STEAM_TEST_KEY_12345678"
+
+    # 5. Trusted proxy header validation
+    scope_untrusted = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/health",
+        "headers": [(b"x-forwarded-for", b"9.9.9.9"), (b"x-forwarded-proto", b"https")],
+        "client": ("198.51.100.44", 12345),
+        "scheme": "http",
+    }
+    req_untrusted = StarletteRequest(scope_untrusted)
+    assert auth_service.extract_client_ip(req_untrusted) == "198.51.100.44"
+    assert auth_service.is_secure_request(req_untrusted) is False
+
+    with patch.dict(os.environ, {"STACKFORGE_TRUSTED_PROXIES": "10.0.0.0/8"}):
+        scope_trusted = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/health",
+            "headers": [(b"x-forwarded-for", b"spoofed, 203.0.113.5, 10.1.2.3"), (b"x-forwarded-proto", b"https")],
+            "client": ("10.0.0.10", 443),
+            "scheme": "http",
+        }
+        req_trusted = StarletteRequest(scope_trusted)
+        assert auth_service.extract_client_ip(req_trusted) == "203.0.113.5"
+        assert auth_service.is_secure_request(req_trusted) is True
+
+
+@pytest.mark.anyio
+async def test_steam_xml_defused_entity_expansion_blocked():
+    import httpx
+    from app.providers.steam import SteamProvider
+
+    billion_laughs = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;&lol;">]>'
+        "<profile><steamID64>76561198000000001</steamID64><steamID>&lol2;</steamID></profile>"
+    )
+    req = httpx.Request("GET", "https://steamcommunity.com/id/evil/?xml=1")
+    sp = SteamProvider(api_key=None, use_public_xml=True)
+    with patch("httpx.AsyncClient.get", return_value=httpx.Response(200, request=req, text=billion_laughs)):
+        sid, status = await sp.resolve_vanity_url("evil")
+        assert sid is None and status == "UNAVAILABLE"

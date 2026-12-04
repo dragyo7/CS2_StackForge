@@ -43,7 +43,13 @@ export class ApiError extends Error {
   }
 }
 
-function getCookieValue(name: string): string | null {
+export function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
+export function getCookieValue(name: string): string | null {
   if (typeof document === 'undefined') return null;
   const match = document.cookie
     .split('; ')

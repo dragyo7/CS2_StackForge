@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
+
+from app.database import open_session_scope
 
 from app.models import (
     ActivityEvent,
@@ -16,6 +20,33 @@ from app.models import (
 )
 from app.providers.cswatch import CSWatchProvider
 from app.providers.steam import SteamProvider
+
+
+def sanitize_safe_http_url(raw_url: str | None) -> str | None:
+    if raw_url is None:
+        return None
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 500:
+        raise HTTPException(status_code=422, detail="URL must be 500 characters or fewer.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid source_url: only http:// and https:// URLs with a valid host are allowed.",
+        )
+    return cleaned
+
+
+def _display_safe_url(raw_url: str | None) -> str | None:
+    if not raw_url:
+        return None
+    cleaned = raw_url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+        return cleaned
+    return None
 
 
 def _emit_activity_dedup(
@@ -48,104 +79,127 @@ def _emit_activity_dedup(
 
 
 async def run_trust_check_for_player(
-    db: Session,
+    db: Session | None,
     community_id: str,
     community_player_id: str,
     steam_provider: SteamProvider | None = None,
     cswatch_provider: CSWatchProvider | None = None,
+    session_factory=None,
 ) -> list[dict[str, Any]]:
     """
     Runs separated trust checks:
     1. Official Enforcement (Steam Web API GetPlayerBans when configured)
     2. Third-Party Reputation (CSWatch public JSON API with explicit attribution)
-    Never merges third-party scores into official Valve verdicts.
+    Never merges third-party scores into official Valve verdicts, and never holds
+    a synchronous DB session across external network requests when `session_factory` is used.
     """
-    cp = db.scalar(
-        select(CommunityPlayer)
-        .options(joinedload(CommunityPlayer.player))
-        .where(
-            CommunityPlayer.id == community_player_id,
-            CommunityPlayer.community_id == community_id,
-            CommunityPlayer.is_active.is_(True),
+    with open_session_scope(db, session_factory) as s:
+        cp = s.scalar(
+            select(CommunityPlayer)
+            .options(joinedload(CommunityPlayer.player))
+            .where(
+                CommunityPlayer.id == community_player_id,
+                CommunityPlayer.community_id == community_id,
+                CommunityPlayer.is_active.is_(True),
+            )
         )
-    )
-    if not cp:
-        raise HTTPException(status_code=404, detail="Player not found.")
+        if not cp:
+            raise HTTPException(status_code=404, detail="Player not found.")
 
-    sid = cp.player.steam_id64
-    if not sid:
-        raise HTTPException(status_code=422, detail="Player has no SteamID64 linked for trust monitoring.")
+        sid = cp.player.steam_id64
+        if not sid:
+            raise HTTPException(status_code=422, detail="Player has no SteamID64 linked for trust monitoring.")
+        cp_player_id = cp.player_id
+        cp_display_name = cp.display_name
 
     steam = steam_provider or SteamProvider()
     cswatch = cswatch_provider or CSWatchProvider()
     now = datetime.now(timezone.utc)
-    created_signals: list[TrustSignal] = []
 
-    # 1. Official Steam enforcement
-    bans_map = await steam.fetch_bans([sid])
-    b_res = bans_map.get(sid)
-    if b_res:
-        sig_steam = TrustSignal(
+    bans_map, cw_res = await asyncio.gather(
+        steam.fetch_bans([sid]),
+        cswatch.fetch_player(sid),
+    )
+
+    created_signals: list[TrustSignal] = []
+    with open_session_scope(db, session_factory) as s:
+        cp = s.scalar(
+            select(CommunityPlayer)
+            .options(joinedload(CommunityPlayer.player))
+            .where(
+                CommunityPlayer.id == community_player_id,
+                CommunityPlayer.community_id == community_id,
+                CommunityPlayer.is_active.is_(True),
+            )
+        )
+        if not cp:
+            raise HTTPException(status_code=404, detail="Player not found.")
+
+        b_res = bans_map.get(sid)
+        if b_res:
+            steam_summary = (b_res.summary or "")[:400]
+            sig_steam = TrustSignal(
+                community_id=community_id,
+                player_id=cp_player_id,
+                category="OFFICIAL_ENFORCEMENT",
+                provider="steam_bans",
+                status=b_res.status,
+                summary=steam_summary,
+                limitations="Steam GetPlayerBans count does not disclose CS2 cheat reason; no ban record does not prove clean.",
+                source_url=f"https://steamcommunity.com/profiles/{sid}",
+                payload_json=json.dumps(b_res.data) if b_res.data else None,
+                observed_at=now,
+            )
+            s.add(sig_steam)
+            created_signals.append(sig_steam)
+
+            if b_res.status == "FLAGGED":
+                _emit_activity_dedup(
+                    s,
+                    community_id,
+                    "BAN_SIGNAL",
+                    cp_player_id,
+                    f"Official Steam enforcement record for {cp_display_name}",
+                    b_res.summary,
+                    f"steam_ban:{cp_player_id}:{b_res.summary[:60]}",
+                )
+
+        cw_summary = (cw_res.summary or "")[:400]
+        raw_cw_url = (cw_res.data or {}).get("profile_url") or f"https://cswatch.gg/player/{sid}"
+        safe_cw_url = sanitize_safe_http_url(raw_cw_url) or f"https://cswatch.gg/player/{sid}"
+        sig_cw = TrustSignal(
             community_id=community_id,
-            player_id=cp.player_id,
-            category="OFFICIAL_ENFORCEMENT",
-            provider="steam_bans",
-            status=b_res.status,
-            summary=b_res.summary,
-            limitations="Steam GetPlayerBans count does not disclose CS2 cheat reason; no ban record does not prove clean.",
-            source_url=f"https://steamcommunity.com/profiles/{sid}",
-            payload_json=json.dumps(b_res.data) if b_res.data else None,
+            player_id=cp_player_id,
+            category="THIRD_PARTY_REPUTATION",
+            provider="cswatch",
+            status=cw_res.status,
+            summary=cw_summary,
+            limitations="Third-party community/reputation signal from cswatch.gg — NOT an official Valve enforcement verdict.",
+            source_url=safe_cw_url,
+            payload_json=json.dumps(cw_res.data) if cw_res.data else None,
             observed_at=now,
         )
-        db.add(sig_steam)
-        created_signals.append(sig_steam)
+        s.add(sig_cw)
+        created_signals.append(sig_cw)
 
-        if b_res.status == "FLAGGED":
+        if cw_res.status == "OK" and cw_res.data:
+            if cw_res.data.get("avatar_url") and not cp.player.avatar_url:
+                cp.player.avatar_url = cw_res.data["avatar_url"]
+            if cw_res.data.get("persona_name") and not cp.player.steam_persona_name:
+                cp.player.steam_persona_name = cw_res.data["persona_name"]
+        elif cw_res.status == "FLAGGED":
             _emit_activity_dedup(
-                db,
+                s,
                 community_id,
-                "BAN_SIGNAL",
-                cp.player_id,
-                f"Official Steam enforcement record for {cp.display_name}",
-                b_res.summary,
-                f"steam_ban:{cp.player_id}:{b_res.summary[:60]}",
+                "THIRD_PARTY_SIGNAL",
+                cp_player_id,
+                f"CSWatch signal flagged for {cp_display_name}",
+                cw_res.summary,
+                f"cswatch:{cp_player_id}:{cw_res.summary[:60]}",
             )
 
-    # 2. CSWatch third-party reputation (with attribution & separate category)
-    cw_res = await cswatch.fetch_player(sid)
-    sig_cw = TrustSignal(
-        community_id=community_id,
-        player_id=cp.player_id,
-        category="THIRD_PARTY_REPUTATION",
-        provider="cswatch",
-        status=cw_res.status,
-        summary=cw_res.summary,
-        limitations="Third-party community/reputation signal from cswatch.gg — NOT an official Valve enforcement verdict.",
-        source_url=(cw_res.data or {}).get("profile_url") or f"https://cswatch.gg/player/{sid}",
-        payload_json=json.dumps(cw_res.data) if cw_res.data else None,
-        observed_at=now,
-    )
-    db.add(sig_cw)
-    created_signals.append(sig_cw)
-
-    if cw_res.status == "OK" and cw_res.data:
-        if cw_res.data.get("avatar_url") and not cp.player.avatar_url:
-            cp.player.avatar_url = cw_res.data["avatar_url"]
-        if cw_res.data.get("persona_name") and not cp.player.steam_persona_name:
-            cp.player.steam_persona_name = cw_res.data["persona_name"]
-    elif cw_res.status == "FLAGGED":
-        _emit_activity_dedup(
-            db,
-            community_id,
-            "THIRD_PARTY_SIGNAL",
-            cp.player_id,
-            f"CSWatch signal flagged for {cp.display_name}",
-            cw_res.summary,
-            f"cswatch:{cp.player_id}:{cw_res.summary[:60]}",
-        )
-
-    db.commit()
-    return [_signal_to_dict(s) for s in created_signals]
+        s.commit()
+        return [_signal_to_dict(sig) for sig in created_signals]
 
 
 def _signal_to_dict(s: TrustSignal) -> dict[str, Any]:
@@ -157,7 +211,7 @@ def _signal_to_dict(s: TrustSignal) -> dict[str, Any]:
         "status": s.status,
         "summary": s.summary,
         "limitations": s.limitations,
-        "source_url": s.source_url,
+        "source_url": _display_safe_url(s.source_url),
         "payload": json.loads(s.payload_json) if s.payload_json else None,
         "observed_at": s.observed_at,
     }
@@ -180,15 +234,17 @@ def add_community_trust_report(
     if not cp:
         raise HTTPException(status_code=404, detail="Player not found.")
 
+    safe_url = sanitize_safe_http_url(source_url)
+    clean_summary = summary.strip()
     sig = TrustSignal(
         community_id=community_id,
         player_id=cp.player_id,
-        category=category,
+        category="COMMUNITY_REPORT" if category != "HUMAN_REVIEWED_EVIDENCE" else category,
         provider="community_moderator",
         status="PENDING_REVIEW",
-        summary=summary.strip(),
+        summary=clean_summary[:400],
         limitations="Community-submitted observation; requires human review and is not a cheat conviction.",
-        source_url=source_url.strip() if source_url else None,
+        source_url=safe_url,
     )
     db.add(sig)
     db.add(
@@ -197,7 +253,7 @@ def add_community_trust_report(
             event_type="TRUST_REPORT",
             player_id=cp.player_id,
             title=f"Trust observation logged for {cp.display_name}",
-            detail=summary.strip(),
+            detail=clean_summary,
         )
     )
     db.commit()
@@ -224,12 +280,13 @@ def add_watchlist_entry(
     if not cp:
         raise HTTPException(status_code=404, detail="Player not found.")
 
+    safe_url = sanitize_safe_http_url(source_url)
     entry = WatchlistEntry(
         community_id=community_id,
         player_id=cp.player_id,
         status="WATCHING",
         reason=reason.strip(),
-        source_url=source_url.strip() if source_url else None,
+        source_url=safe_url,
     )
     db.add(entry)
     db.add(
@@ -272,7 +329,7 @@ def review_watchlist_entry(
             category="HUMAN_REVIEW",
             provider="community_reviewer",
             status=status,
-            summary=f"Reviewer {reviewed_by} marked watchlist concern {status}: {entry.review_note or entry.reason}",
+            summary=f"Reviewer {reviewed_by} marked watchlist concern {status}: {entry.review_note or entry.reason}"[:400],
             limitations="Private community moderation decision; appeal/correction supported.",
         )
     )
@@ -318,7 +375,7 @@ def get_trust_overview(db: Session, community_id: str) -> dict[str, Any]:
                 "steam_id64": cp_by_player_id[w.player_id].player.steam_id64 if w.player_id in cp_by_player_id else None,
                 "status": w.status,
                 "reason": w.reason,
-                "source_url": w.source_url,
+                "source_url": _display_safe_url(w.source_url),
                 "review_note": w.review_note,
                 "reviewed_by": w.reviewed_by,
                 "created_at": w.created_at,
