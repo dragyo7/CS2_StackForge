@@ -16,11 +16,11 @@ from app.database import get_db, request_db_session
 from app.models import CommunityPlayer, SpreadsheetImport, WatchlistEntry
 from app.services import (
     auth_service,
+    community_service,
     identity_resolver,
     import_service,
     metric_registry,
     ops_service,
-    player_service,
     scheduler,
     secrets_service,
     trust_service,
@@ -37,6 +37,7 @@ class SignupRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=200)
     username: str = Field(..., min_length=2, max_length=80)
     password: str = Field(..., min_length=8, max_length=128)
+    invite_code: str | None = Field(default=None, max_length=64)
 
 
 class LoginRequest(BaseModel):
@@ -45,7 +46,11 @@ class LoginRequest(BaseModel):
 
 
 class RoleUpdateRequest(BaseModel):
-    role: str = Field(..., pattern="^(OWNER|ADMIN|MEMBER|owner|admin|member)$")
+    role: str = Field(..., pattern="^(OWNER|ADMIN|MEMBER|HOST|MODERATOR|owner|admin|member|host|moderator)$")
+
+
+class LinkSteamRequest(BaseModel):
+    steam_input: str | None = Field(default=None, max_length=500)
 
 
 @router.post("/auth/signup")
@@ -56,7 +61,13 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ses
         window_seconds=300,
         detail="Too many signup requests. Please wait before trying again.",
     )
-    user, token = auth_service.signup_user(db, payload.email, payload.username, payload.password)
+    user, token = auth_service.signup_user(
+        db,
+        payload.email,
+        payload.username,
+        payload.password,
+        invite_code=payload.invite_code,
+    )
     csrf_token = auth_service.issue_auth_cookies(response, token, request)
     return {
         "token": token,
@@ -178,6 +189,149 @@ def update_role(
     }
 
 
+@router.patch("/auth/me/steam")
+def link_my_steam(
+    payload: LinkSteamRequest,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    sid = auth_service.link_own_steam(db, member, payload.steam_input)
+    return {"linked_steam_id64": sid}
+
+
+# ---------------------------------------------------------------------------
+# Private Communities, Membership & Invitations
+# ---------------------------------------------------------------------------
+
+
+class CommunityCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=400)
+    visibility: str = Field(default="PRIVATE", pattern="^(PRIVATE|INVITE_ONLY|private|invite_only)$")
+
+
+class CommunityUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=400)
+    visibility: str | None = Field(default=None, pattern="^(PRIVATE|INVITE_ONLY|private|invite_only)$")
+
+
+class InviteCreateRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    target_role: str = Field(default="MEMBER", pattern="^(OWNER|ADMIN|MEMBER|HOST|MODERATOR|owner|admin|member|host|moderator)$")
+    max_uses: int = Field(default=10, ge=1, le=100)
+    expires_in_hours: int | None = Field(default=168, ge=1, le=8760)
+
+
+@router.get("/communities")
+def list_communities(
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    return {"communities": community_service.list_communities_for_principal(db, member)}
+
+
+@router.post("/communities", status_code=201)
+def create_community(
+    payload: CommunityCreateRequest,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    return community_service.create_community(
+        db,
+        admin,
+        payload.name,
+        description=payload.description,
+        visibility=payload.visibility,
+    )
+
+
+@router.get("/community/overview")
+def community_overview(
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
+    return community_service.get_community_overview(db, comm, member)
+
+
+@router.patch("/community/current")
+def update_current_community(
+    payload: CommunityUpdateRequest,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    updated = community_service.update_community_settings(
+        db,
+        comm.id,
+        name=payload.name,
+        description=payload.description,
+        visibility=payload.visibility,
+    )
+    return {
+        "id": updated.id,
+        "name": updated.name,
+        "slug": updated.slug,
+        "visibility": updated.visibility,
+        "description": updated.description,
+    }
+
+
+@router.post("/community/invites", status_code=201)
+def create_community_invite(
+    payload: InviteCreateRequest,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"invites:{admin.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many invite creations. Wait briefly before retrying.",
+    )
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    return community_service.create_invite(
+        db,
+        comm.id,
+        admin,
+        label=payload.label,
+        target_role=payload.target_role,
+        max_uses=payload.max_uses,
+        expires_in_hours=payload.expires_in_hours,
+    )
+
+
+@router.delete("/community/invites/{invite_id}")
+def revoke_community_invite(
+    invite_id: str,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    return community_service.revoke_invite(db, comm.id, invite_id)
+
+
+@router.post("/community/invites/{invite_code}/accept")
+def accept_community_invite(
+    invite_code: str,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    if member.is_local_dev_bypass:
+        raise HTTPException(status_code=400, detail="Sign in with a user account to redeem an invite.")
+    from app.models import User
+
+    user = db.scalar(select(User).where(User.id == member.id, User.is_active.is_(True)))
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return community_service.redeem_invite_for_user(db, invite_code, user)
+
+
 # ---------------------------------------------------------------------------
 # Universal Identity Resolution
 # ---------------------------------------------------------------------------
@@ -199,10 +353,10 @@ class ConfirmIdentityLinkRequest(BaseModel):
 async def resolve_identity(
     payload: ResolveIdentityRequest,
     request: Request,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     with request_db_session(request) as db:
-        comm_id = player_service.get_or_create_default_community(db).id
+        comm_id = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id")).id
     return await identity_resolver.resolve_identifier(
         None,
         comm_id,
@@ -215,10 +369,11 @@ async def resolve_identity(
 @router.post("/identity/confirm")
 def confirm_identity(
     payload: ConfirmIdentityLinkRequest,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return identity_resolver.confirm_identity_link(
         db,
         comm.id,
@@ -245,12 +400,12 @@ class GoogleSheetRequest(BaseModel):
 async def preview_google_sheet(
     payload: GoogleSheetRequest,
     request: Request,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     csv_text, export_url = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         preview = import_service.preview_spreadsheet(
             db,
             comm.id,
@@ -268,12 +423,12 @@ async def preview_google_sheet(
 async def commit_google_sheet(
     payload: GoogleSheetRequest,
     request: Request,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     csv_text, _ = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.commit_spreadsheet_import(
             db,
             comm.id,
@@ -294,7 +449,7 @@ async def preview_file_import(
     file: UploadFile = File(...),
     mapping_json: str | None = Form(default=None),
     default_rating: float = Form(default=55.0),
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     raw = await file.read()
     if len(raw) > import_service.MAX_IMPORT_BYTES:
@@ -311,7 +466,7 @@ async def preview_file_import(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.preview_spreadsheet(
             db, comm.id, headers=headers, rows=rows, mapping_override=mapping, default_rating=default_rating
         )
@@ -324,7 +479,7 @@ async def commit_file_import(
     mapping_json: str | None = Form(default=None),
     overwrite_manual: bool = Form(default=False),
     default_rating: float = Form(default=55.0),
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     raw = await file.read()
     if len(raw) > import_service.MAX_IMPORT_BYTES:
@@ -343,7 +498,7 @@ async def commit_file_import(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.commit_spreadsheet_import(
             db,
             comm.id,
@@ -360,10 +515,11 @@ async def commit_file_import(
 
 @router.get("/imports/history")
 def import_history(
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return import_service.list_import_history(db, comm.id)
 
 
@@ -372,10 +528,10 @@ async def sync_import(
     import_id: str,
     request: Request,
     overwrite_manual: bool = False,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         job = db.scalar(
             select(SpreadsheetImport).where(
                 SpreadsheetImport.id == import_id, SpreadsheetImport.community_id == comm.id
@@ -444,10 +600,11 @@ class TrustReportRequest(BaseModel):
 
 @router.get("/trust/overview")
 def trust_overview(
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return trust_service.get_trust_overview(db, comm.id)
 
 
@@ -455,10 +612,10 @@ def trust_overview(
 async def run_trust_check(
     player_id: str,
     request: Request,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
 ):
     with request_db_session(request) as db:
-        comm_id = player_service.get_or_create_default_community(db).id
+        comm_id = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id")).id
     return await trust_service.run_trust_check_for_player(
         None,
         comm_id,
@@ -470,10 +627,11 @@ async def run_trust_check(
 @router.post("/trust/watchlist")
 def add_watchlist(
     payload: WatchlistAddRequest,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return trust_service.add_watchlist_entry(
         db, comm.id, payload.community_player_id, payload.reason, payload.source_url
     )
@@ -483,10 +641,11 @@ def add_watchlist(
 def review_watchlist(
     entry_id: str,
     payload: WatchlistReviewRequest,
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return trust_service.review_watchlist_entry(
         db, comm.id, entry_id, payload.status, payload.review_note, payload.reviewed_by
     )
@@ -495,10 +654,11 @@ def review_watchlist(
 @router.post("/trust/reports")
 def add_trust_report(
     payload: TrustReportRequest,
-    _member: auth_service.Principal = Depends(auth_service.require_member),
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
     return trust_service.add_community_trust_report(
         db, comm.id, payload.community_player_id, payload.summary, payload.source_url, "COMMUNITY_REPORT"
     )
@@ -516,7 +676,7 @@ async def refresh_watched(
         detail="Too many watchlist refresh requests. Try again shortly.",
     )
     with request_db_session(request) as db:
-        comm = player_service.get_or_create_default_community(db)
+        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         comm_id = comm.id
         entries = db.scalars(
             select(WatchlistEntry).where(
@@ -572,10 +732,11 @@ def metrics_registry(_member: auth_service.Principal = Depends(auth_service.requ
 
 @router.get("/ops/overview")
 def operational_overview(
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
-    comm = player_service.get_or_create_default_community(db)
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return ops_service.get_operational_overview(db, comm.id)
 
 

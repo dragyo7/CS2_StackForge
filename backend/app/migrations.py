@@ -40,6 +40,10 @@ def run_migrations(engine: Engine) -> None:
     Base.metadata.create_all(bind=engine)
 
     with engine.begin() as conn:
+        # Community metadata & availability columns
+        _add_column_if_missing(conn, "communities", "visibility", "VARCHAR(24) NOT NULL DEFAULT 'PRIVATE'")
+        _add_column_if_missing(conn, "communities", "description", "VARCHAR(400)")
+
         # Player identity & refresh tracking columns
         _add_column_if_missing(conn, "players", "vanity_name", "VARCHAR(120)")
         _add_column_if_missing(conn, "players", "last_successful_refresh_at", "DATETIME")
@@ -54,6 +58,9 @@ def run_migrations(engine: Engine) -> None:
         _add_column_if_missing(conn, "community_players", "hidden_badges_json", "TEXT")
         _add_column_if_missing(conn, "community_players", "card_tagline_variant", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "community_players", "stats_visibility", "VARCHAR(24) NOT NULL DEFAULT 'COMMUNITY'")
+        _add_column_if_missing(conn, "community_players", "availability_status", "VARCHAR(24) NOT NULL DEFAULT 'AVAILABLE'")
+        _add_column_if_missing(conn, "community_players", "availability_note", "VARCHAR(200)")
+        _add_column_if_missing(conn, "community_players", "availability_updated_at", "DATETIME")
         _add_column_if_missing(conn, "community_players", "is_archived", "BOOLEAN NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "community_players", "faceit_level", "INTEGER")
         _add_column_if_missing(conn, "community_players", "aim_rating", "FLOAT")

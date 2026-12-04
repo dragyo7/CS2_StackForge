@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, getStoredToken, parseSteamInput, setStoredToken } from '../api';
+import {
+  api,
+  ApiError,
+  getActiveCommunityId,
+  getStoredToken,
+  parseSteamInput,
+  setActiveCommunityId,
+  setStoredToken,
+} from '../api';
 
 describe('parseSteamInput', () => {
   it('parses valid SteamID64 values', () => {
@@ -61,6 +69,12 @@ describe('api client auth & CSRF behavior', () => {
     await api.createRoom('Night Stack');
     expect(calls[1].method).toBe('POST');
     expect(calls[1].headers['X-CSRF-Token']).toBe('csrf-abc-999');
+
+    setActiveCommunityId('comm-42');
+    expect(getActiveCommunityId()).toBe('comm-42');
+    await api.updatePlayerAvailability('cp-1', 'IN_QUEUE', 'Ready');
+    expect(calls[2].headers['X-Community-Id']).toBe('comm-42');
+    expect(calls[2].headers['X-CSRF-Token']).toBe('csrf-abc-999');
   });
 
   it('raises structured ApiError with status, code, and reasons', async () => {

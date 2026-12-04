@@ -32,12 +32,12 @@
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| B1 | Player intelligence pipeline (normalization, identity, individual/bulk refresh, rate limits, retries/backoff, freshness, missing-vs-zero, snapshots) | `NOT STARTED` | Inspect existing `player_service.py`, `providers/*`, `refresh_coordinator.py` for remaining gaps |
-| B2 | Matchmaking engine (normalized balanced inputs, sample size, uncertainty/confidence, deterministic, incomplete data fairness, random maps) | `NOT STARTED` | Inspect `optimizer/normalizer.py` and `optimizer/engine.py` |
-| B3 | Matchmaking explanations (natural CS2 language: balance, strengths, aim/utility, ratings, confidence/limitations, grouping rationale) | `NOT STARTED` | Inspect `optimizer/engine.py:build_explanation` and frontend `MatchRoomView.tsx` |
-| B4 | Community workflows (communities, membership/roles, invitations, availability, lobby, selection, teams, match completion, history, standings, permissions) | `NOT STARTED` | Inspect existing community/invite/availability/role models and gaps |
-| B5 | Individual player refresh & UX (single refresh, progress, provider errors, stale/insufficient indicators, retry) | `NOT STARTED` | Inspect `PlayerStatsView.tsx`, `PlayerRegistryView.tsx`, `MatchRoomView.tsx` |
-| B6 | Phase B verification & `docs/PHASE_B_PRODUCT_COMPLETION_REPORT.md` | `NOT STARTED` | Regression + integration tests |
+| B1 | Player intelligence pipeline (normalization, identity, individual/bulk refresh, rate limits, retries/backoff, freshness, missing-vs-zero, snapshots) | `VERIFIED` | Hardened `FaceitProvider`/`SteamProvider`/`CSWatchProvider` 429 retry/backoff & `retry_eligible`, added controlled concurrency (`Semaphore(3)`) in `refresh_all_players` |
+| B2 | Matchmaking engine (normalized balanced inputs, sample size, uncertainty/confidence, deterministic, incomplete data fairness, random maps) | `VERIFIED` | Added `confidence_gap` team-uncertainty balancing in `engine.py` without penalizing incomplete individual players |
+| B3 | Matchmaking explanations (natural CS2 language: balance, strengths, aim/utility, ratings, confidence/limitations, grouping rationale) | `VERIFIED` | Added `aim_utility_comparison`, `rating_comparison`, `confidence_summary`, `grouping_rationale` in `engine.py` & rendered in `MatchRoomView.tsx` |
+| B4 | Community workflows (communities, membership/roles, invitations, availability, lobby, selection, teams, match completion, history, standings, permissions) | `VERIFIED` | Added `CommunityMembership`, `CommunityInvite`, `availability_status`, `community_service.py`, `CommunityHubView.tsx`, role/invite/availability APIs |
+| B5 | Individual player refresh & UX (single refresh, progress, provider errors, stale/insufficient indicators, retry) | `VERIFIED` | Added per-provider chips, `failure_reason`, `Retry Failed` buttons, and stale/insufficient banners in `PlayerStatsView`, `PlayerRegistryView`, `MatchRoomView` |
+| B6 | Phase B verification & `docs/PHASE_B_PRODUCT_COMPLETION_REPORT.md` | `VERIFIED` | Pytest `53/53`, Ruff/Bandit clean, `tsc` clean, Vitest `8/8`, Vite build clean, Playwright+axe `1/1` across all 8 views |
 
 ---
 
@@ -75,3 +75,8 @@
   - **Tests verified:** Ruff pass, Bandit `0` issues, `pip check` pass, `pip-audit` `0` CVEs, Pytest `50/50` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass, Docker `uid=999(stackforge)`, PostgreSQL 16 live smoke pass.
   - **Dependencies introduced:** None.
   - **Decisions requiring approval:** Pending before Phase C3 schema migration plan and Phase C5 demo parser dependency install.
+
+- **2026-12-04 (Phase B Product Completeness):**
+  - **Files changed:** `backend/app/providers/{external,steam,cswatch}.py`, `backend/app/models.py`, `backend/app/migrations.py`, `backend/app/schemas.py`, `backend/app/services/{player_service,auth_service,community_service}.py`, `backend/app/routes/{platform,players,rooms}.py`, `backend/app/optimizer/{normalizer,engine}.py`, `backend/tests/{test_provider_contracts,test_phase_b_completeness}.py`, `frontend/src/{types,api,App}.ts*`, `frontend/src/components/{CommunityHubView,LandingAuthView,MatchRoomView,PlayerRegistryView,PlayerStatsView}.tsx`, `frontend/src/__tests__/api.test.ts`, `frontend/tests/e2e/smoke.spec.ts`, `docs/PHASE_B_PRODUCT_COMPLETION_REPORT.md`, `docs/MASTER_ROADMAP.md`.
+  - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `53/53` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass across all 8 views.
+  - **Dependencies introduced:** None.

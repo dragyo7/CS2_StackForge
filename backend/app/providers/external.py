@@ -82,16 +82,48 @@ class FaceitProvider:
                 summary="FACEIT API key not configured.",
             )
         try:
+            import asyncio as _asyncio
+
+            resp = None
             async with self._client() as client:
-                resp = await client.get(
-                    f"{self.BASE_URL}/players",
-                    params={"nickname": nickname},
-                    headers={"Authorization": f"Bearer {self.api_key}"},
+                for attempt in range(3):
+                    resp = await client.get(
+                        f"{self.BASE_URL}/players",
+                        params={"nickname": nickname},
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                    )
+                    if resp.status_code != 429:
+                        break
+                    wait_s = _retry_delay_seconds(resp, attempt, base=1.0)
+                    if wait_s is None:
+                        break
+                    await _asyncio.sleep(wait_s)
+            if resp is None:
+                return ProviderResult(
+                    provider="faceit",
+                    status="UNAVAILABLE",
+                    failure_reason="FACEIT request did not complete.",
+                    retry_eligible=True,
+                    summary="FACEIT request did not complete.",
                 )
             if resp.status_code == 404:
                 return ProviderResult(provider="faceit", status="NOT_FOUND", summary=f"FACEIT player '{nickname}' not found.")
+            if resp.status_code == 429:
+                return ProviderResult(
+                    provider="faceit",
+                    status="RATE_LIMITED",
+                    failure_reason="HTTP 429 rate limited by FACEIT API",
+                    retry_eligible=True,
+                    summary="FACEIT API rate limit reached (HTTP 429).",
+                )
             if resp.status_code != 200:
-                return ProviderResult(provider="faceit", status="UNAVAILABLE", summary=f"FACEIT API unavailable (HTTP {resp.status_code}).")
+                return ProviderResult(
+                    provider="faceit",
+                    status="UNAVAILABLE",
+                    failure_reason=f"HTTP {resp.status_code} from FACEIT API",
+                    retry_eligible=resp.status_code >= 500,
+                    summary=f"FACEIT API unavailable (HTTP {resp.status_code}).",
+                )
             payload = resp.json()
             cs2 = (payload.get("games") or {}).get("cs2") or {}
             return ProviderResult(
@@ -107,8 +139,14 @@ class FaceitProvider:
                     "profile_url": payload.get("faceit_url", "").replace("{lang}", "en") if payload.get("faceit_url") else None,
                 },
             )
-        except Exception:
-            return ProviderResult(provider="faceit", status="UNAVAILABLE", summary="FACEIT request timed out or failed.")
+        except Exception as exc:
+            return ProviderResult(
+                provider="faceit",
+                status="UNAVAILABLE",
+                failure_reason=str(exc)[:250] or "FACEIT request timed out or failed.",
+                retry_eligible=True,
+                summary="FACEIT request timed out or failed.",
+            )
 
     async def fetch_by_steam_id64(self, steam_id64: str | None) -> ProviderResult:
         if not steam_id64:
@@ -124,22 +162,50 @@ class FaceitProvider:
                 summary="FACEIT API key not configured.",
             )
         try:
+            import asyncio as _asyncio
+
             async with self._client() as client:
-                resp = await client.get(
-                    f"{self.BASE_URL}/players",
-                    params={"game": "cs2", "game_player_id": steam_id64},
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                )
+                resp = None
+                for attempt in range(3):
+                    resp = await client.get(
+                        f"{self.BASE_URL}/players",
+                        params={"game": "cs2", "game_player_id": steam_id64},
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                    )
+                    if resp.status_code != 429:
+                        break
+                    wait_s = _retry_delay_seconds(resp, attempt, base=1.0)
+                    if wait_s is None:
+                        break
+                    await _asyncio.sleep(wait_s)
+                if resp is None:
+                    return ProviderResult(
+                        provider="faceit",
+                        status="UNAVAILABLE",
+                        failure_reason="FACEIT request did not complete.",
+                        retry_eligible=True,
+                        summary="FACEIT request did not complete.",
+                    )
                 if resp.status_code == 404:
                     return ProviderResult(
                         provider="faceit",
                         status="NOT_LINKED",
                         summary="No public FACEIT CS2 profile found for this SteamID64.",
                     )
+                if resp.status_code == 429:
+                    return ProviderResult(
+                        provider="faceit",
+                        status="RATE_LIMITED",
+                        failure_reason="HTTP 429 rate limited by FACEIT API",
+                        retry_eligible=True,
+                        summary="FACEIT API rate limit reached (HTTP 429).",
+                    )
                 if resp.status_code != 200:
                     return ProviderResult(
                         provider="faceit",
                         status="UNAVAILABLE",
+                        failure_reason=f"HTTP {resp.status_code} from FACEIT API",
+                        retry_eligible=resp.status_code >= 500,
                         summary=f"FACEIT API unavailable (HTTP {resp.status_code}).",
                     )
                 payload = resp.json()
@@ -149,12 +215,21 @@ class FaceitProvider:
                 level = cs2.get("skill_level")
 
                 combat_stats: dict = {}
+                stats_note = ""
                 if player_id:
-                    stats_resp = await client.get(
-                        f"{self.BASE_URL}/players/{player_id}/stats/cs2",
-                        headers={"Authorization": f"Bearer {self.api_key}"},
-                    )
-                    if stats_resp.status_code == 200:
+                    stats_resp = None
+                    for attempt in range(2):
+                        stats_resp = await client.get(
+                            f"{self.BASE_URL}/players/{player_id}/stats/cs2",
+                            headers={"Authorization": f"Bearer {self.api_key}"},
+                        )
+                        if stats_resp.status_code != 429:
+                            break
+                        wait_m = _retry_delay_seconds(stats_resp, attempt, base=0.8)
+                        if wait_m is None:
+                            break
+                        await _asyncio.sleep(wait_m)
+                    if stats_resp is not None and stats_resp.status_code == 200:
                         lifetime = stats_resp.json().get("lifetime") or {}
                         combat_stats = {
                             "matches_played": _safe_int(lifetime.get("Matches")),
@@ -163,11 +238,13 @@ class FaceitProvider:
                             "hs_pct": _safe_float(lifetime.get("Average Headshots %")),
                             "adr": _safe_float(lifetime.get("ADR")),
                         }
+                    elif stats_resp is not None and stats_resp.status_code == 429:
+                        stats_note = " (CS2 lifetime stats rate-limited)"
 
             return ProviderResult(
                 provider="faceit",
                 status="OK",
-                summary=f"FACEIT Lv {level or '?'} ({elo or '?'} ELO)" if elo else "FACEIT profile linked.",
+                summary=(f"FACEIT Lv {level or '?'} ({elo or '?'} ELO)" if elo else "FACEIT profile linked.") + stats_note,
                 data={
                     "faceit_player_id": player_id,
                     "nickname": payload.get("nickname"),
@@ -177,10 +254,12 @@ class FaceitProvider:
                     "combat_stats": combat_stats,
                 },
             )
-        except Exception:
+        except Exception as exc:
             return ProviderResult(
                 provider="faceit",
                 status="UNAVAILABLE",
+                failure_reason=str(exc)[:250] or "FACEIT request timed out or failed.",
+                retry_eligible=True,
                 summary="FACEIT request timed out or failed.",
             )
 

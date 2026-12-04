@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError, setStoredToken } from './api';
 import { DashboardView } from './components/DashboardView';
+import { CommunityHubView } from './components/CommunityHubView';
 import { LandingAuthView } from './components/LandingAuthView';
 import { MatchRoomView } from './components/MatchRoomView';
 import { OpsAndSettingsView } from './components/OpsAndSettingsView';
@@ -23,7 +24,7 @@ import { SharedLineupView } from './components/SharedLineupView';
 import { TrustWatchView } from './components/TrustWatchView';
 import type { AuthState, FinalizedLineup, HealthResponse, MatchRoom, Player } from './types';
 
-type Tab = 'landing' | 'dashboard' | 'room' | 'players' | 'stats' | 'cards' | 'trust' | 'ops';
+type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'cards' | 'trust' | 'ops';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('room');
@@ -195,6 +196,17 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-tab ${tab === 'community' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'community' && !sharedView ? 'page' : undefined}
+            onClick={() => {
+              setSharedView(null);
+              setTab('community');
+            }}
+          >
+            <Users size={15} /> Community
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${tab === 'room' && !sharedView ? 'active' : ''}`}
             aria-current={tab === 'room' && !sharedView ? 'page' : undefined}
             onClick={() => {
@@ -345,6 +357,16 @@ export const App: React.FC = () => {
             onError={setErrorMsg}
             onRefreshPlayers={refreshPlayers}
           />
+        ) : tab === 'community' ? (
+          <CommunityHubView
+            auth={auth}
+            players={players}
+            canAdmin={canAdmin}
+            onCommunityChanged={loadAll}
+            onRefreshPlayers={refreshPlayers}
+            onOpenProfile={handleOpenProfile}
+            onError={setErrorMsg}
+          />
         ) : tab === 'players' ? (
           <PlayerRegistryView
             players={players}
@@ -416,6 +438,7 @@ export const App: React.FC = () => {
               key={activeRoom.id}
               room={activeRoom}
               players={players}
+              canAdmin={canAdmin}
               onRoomUpdated={handleRoomUpdated}
               onRefreshPlayers={refreshPlayers}
               onError={setErrorMsg}

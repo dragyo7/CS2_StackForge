@@ -22,12 +22,20 @@ import type {
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
 const TOKEN_KEY = 'stackforge_session_token';
+const COMMUNITY_KEY = 'stackforge_active_community_id';
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 export function setStoredToken(token: string | null): void {
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
+}
+export function getActiveCommunityId(): string | null {
+  return localStorage.getItem(COMMUNITY_KEY);
+}
+export function setActiveCommunityId(communityId: string | null): void {
+  if (communityId) localStorage.setItem(COMMUNITY_KEY, communityId);
+  else localStorage.removeItem(COMMUNITY_KEY);
 }
 
 export class ApiError extends Error {
@@ -59,12 +67,14 @@ export function getCookieValue(name: string): string | null {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredToken();
+  const communityId = getActiveCommunityId();
   const csrf = getCookieValue('stackforge_csrf');
   const method = (init?.method || 'GET').toUpperCase();
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(communityId ? { 'X-Community-Id': communityId } : {}),
     ...(csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { 'X-CSRF-Token': csrf } : {}),
     ...((init?.headers as Record<string, string>) || {}),
   };
@@ -365,11 +375,53 @@ export const api = {
 
   // Auth
   authMe: () => request<AuthState>('/auth/me'),
-  authSignup: (email: string, username: string, password: string) =>
+  authSignup: (email: string, username: string, password: string, inviteCode?: string) =>
     request<{ token: string; user: AuthState['user'] }>('/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ email, username, password }),
+      body: JSON.stringify({
+        email,
+        username,
+        password,
+        ...(inviteCode?.trim() ? { invite_code: inviteCode.trim() } : {}),
+      }),
     }),
+  linkMySteam: (steamInput: string | null) =>
+    request<{ linked_steam_id64: string | null }>('/auth/me/steam', {
+      method: 'PATCH',
+      body: JSON.stringify({ steam_input: steamInput }),
+    }),
+  updateUserRole: (userId: string, role: string) =>
+    request<{ id: string; email: string; username: string; role: string }>(`/auth/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
+  updatePlayerAvailability: (
+    playerId: string,
+    availabilityStatus: 'AVAILABLE' | 'MAYBE' | 'UNAVAILABLE' | 'IN_QUEUE',
+    availabilityNote?: string | null,
+  ) =>
+    request<Player>(`/players/${playerId}/availability`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        availability_status: availabilityStatus,
+        availability_note: availabilityNote || null,
+      }),
+    }),
+  listCommunities: () => request<{ communities: any[] }>('/communities'),
+  createCommunity: (name: string, description?: string, visibility: 'PRIVATE' | 'INVITE_ONLY' = 'PRIVATE') =>
+    request<any>('/communities', {
+      method: 'POST',
+      body: JSON.stringify({ name, description: description || null, visibility }),
+    }),
+  communityOverview: () => request<any>('/community/overview'),
+  updateCommunity: (payload: { name?: string; description?: string; visibility?: 'PRIVATE' | 'INVITE_ONLY' }) =>
+    request<any>('/community/current', { method: 'PATCH', body: JSON.stringify(payload) }),
+  createInvite: (payload: { label?: string; target_role?: string; max_uses?: number; expires_in_hours?: number }) =>
+    request<any>('/community/invites', { method: 'POST', body: JSON.stringify(payload) }),
+  revokeInvite: (inviteId: string) =>
+    request<any>(`/community/invites/${inviteId}`, { method: 'DELETE' }),
+  acceptInvite: (inviteCode: string) =>
+    request<any>(`/community/invites/${encodeURIComponent(inviteCode.trim())}/accept`, { method: 'POST' }),
   authLogin: (email: string, password: string) =>
     request<{ token: string; user: AuthState['user'] }>('/auth/login', {
       method: 'POST',

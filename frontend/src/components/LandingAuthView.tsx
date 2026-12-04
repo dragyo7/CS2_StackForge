@@ -20,6 +20,7 @@ export const LandingAuthView: React.FC<Props> = ({
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [busy, setBusy] = useState(false);
   const authBlocked = Boolean(auth.require_auth && !auth.authenticated);
 
@@ -29,7 +30,7 @@ export const LandingAuthView: React.FC<Props> = ({
     try {
       const res =
         mode === 'signup'
-          ? await api.authSignup(email, username, password)
+          ? await api.authSignup(email, username, password, inviteCode)
           : await api.authLogin(email, password);
       setStoredToken(res.token);
       onAuthChanged({ ...auth, authenticated: true, mode: 'authenticated', bootstrap_needed: false, user: res.user });
@@ -130,17 +131,29 @@ export const LandingAuthView: React.FC<Props> = ({
                   />
                 </div>
                 {mode === 'signup' && (
-                  <div>
-                    <label htmlFor="auth-username" className="field-label">Display Handle</label>
-                    <input
-                      id="auth-username"
-                      className="input"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="e.g. Drago7"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label htmlFor="auth-username" className="field-label">Display Handle</label>
+                      <input
+                        id="auth-username"
+                        className="input"
+                        required
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="e.g. Drago7"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="auth-invite" className="field-label">Private Invite Code (Optional)</label>
+                      <input
+                        id="auth-invite"
+                        className="input mono"
+                        value={inviteCode}
+                        onChange={(e) => setInviteCode(e.target.value)}
+                        placeholder="SF-XXXXXXXXXX"
+                      />
+                    </div>
+                  </>
                 )}
                 <div>
                   <label htmlFor="auth-password" className="field-label">Password (8+ chars)</label>

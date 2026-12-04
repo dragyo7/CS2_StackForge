@@ -169,7 +169,14 @@ def has_any_user(db: Session) -> bool:
     return (db.scalar(select(func.count(User.id))) or 0) > 0
 
 
-def signup_user(db: Session, email: str, username: str, password: str) -> tuple[User, str]:
+def signup_user(
+    db: Session,
+    email: str,
+    username: str,
+    password: str,
+    *,
+    invite_code: str | None = None,
+) -> tuple[User, str]:
     clean_email = email.strip().lower()
     if len(password) < 8:
         raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
@@ -193,6 +200,14 @@ def signup_user(db: Session, email: str, username: str, password: str) -> tuple[
         )
         db.add(user)
         db.flush()
+
+        if invite_code and invite_code.strip():
+            from app.services import community_service
+
+            redeemed = community_service.redeem_invite_for_user(db, invite_code, user)
+            if not is_first and redeemed.get("assigned_role") in VALID_ROLES:
+                user.role = redeemed["assigned_role"]
+
         token = _create_session(db, user.id)
         db.commit()
         db.refresh(user)
@@ -383,6 +398,10 @@ def require_admin(principal: Principal = Depends(get_current_principal)) -> Prin
 
 def update_user_role(db: Session, target_user_id: str, new_role: str, actor: Principal) -> User:
     clean_role = new_role.strip().upper()
+    if clean_role == "HOST":
+        clean_role = "OWNER"
+    elif clean_role == "MODERATOR":
+        clean_role = "ADMIN"
     if clean_role not in VALID_ROLES:
         raise HTTPException(status_code=422, detail=f"Invalid role '{new_role}'. Expected OWNER, ADMIN, or MEMBER.")
     if not actor.is_admin:
@@ -407,6 +426,33 @@ def update_user_role(db: Session, target_user_id: str, new_role: str, actor: Pri
         db.commit()
         db.refresh(target)
         return target
+
+
+def link_own_steam(db: Session, actor: Principal, steam_input: str | None) -> str | None:
+    if actor.is_local_dev_bypass:
+        raise HTTPException(status_code=400, detail="Local host bypass mode does not use a persisted user account.")
+    user = db.scalar(select(User).where(User.id == actor.id, User.is_active.is_(True)))
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+    cleaned = steam_input.strip() if steam_input and steam_input.strip() else None
+    if not cleaned:
+        user.linked_steam_id64 = None
+        db.commit()
+        return None
+    from app.services.steam_parser import is_valid_steam_id64, normalize_steam_url_or_id
+
+    if is_valid_steam_id64(cleaned):
+        sid = cleaned
+    else:
+        sid, _, _ = normalize_steam_url_or_id(cleaned)
+    if not sid:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a valid 17-digit SteamID64 or https://steamcommunity.com/profiles/<SteamID64> URL.",
+        )
+    user.linked_steam_id64 = sid
+    db.commit()
+    return sid
 
 
 def list_users_for_admin(db: Session) -> list[dict]:

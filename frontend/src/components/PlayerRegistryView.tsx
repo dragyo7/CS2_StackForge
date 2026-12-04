@@ -16,7 +16,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { api, ApiError, parseSteamInput } from '../api';
-import type { BulkImportResponse, Player, RoleType } from '../types';
+import type { BulkImportResponse, Player, ProviderRefreshResult, RoleType } from '../types';
 import { ROLES } from '../types';
 import { CommunityImportPanel } from './CommunityImportPanel';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -41,7 +41,12 @@ export const PlayerRegistryView: React.FC<Props> = ({
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [editing, setEditing] = useState<Player | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [refreshBanner, setRefreshBanner] = useState<{ text: string; ok: boolean } | null>(null);
+  const [refreshBanner, setRefreshBanner] = useState<{
+    playerId?: string;
+    text: string;
+    ok: boolean;
+    providers?: ProviderRefreshResult[];
+  } | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -210,20 +215,22 @@ export const PlayerRegistryView: React.FC<Props> = ({
     }
   };
 
-  const handleQuickRefresh = async (playerId: string) => {
+  const handleQuickRefresh = async (playerId: string, providerScope?: string) => {
     setBusy(true);
     setRefreshingId(playerId);
     setRefreshBanner(null);
     try {
-      const res = await api.refreshPlayerProfile(playerId, true);
+      const res = await api.refreshPlayerProfile(playerId, true, providerScope);
       await onRefresh();
       const summary =
         res.provider_results && res.provider_results.length > 0
           ? res.provider_results.map((pr) => `${pr.provider}:${pr.status}`).join(' • ')
           : res.message;
       setRefreshBanner({
+        playerId,
         text: `Refresh ${res.profile.player.display_name} [${res.status || 'DONE'}]: ${summary}`,
         ok: res.status === 'SUCCESS' || res.status === 'PARTIAL',
+        providers: res.provider_results,
       });
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Profile refresh failed.');
@@ -327,12 +334,42 @@ export const PlayerRegistryView: React.FC<Props> = ({
         {refreshBanner && (
           <div
             className={`alert ${refreshBanner.ok ? 'alert-ok' : 'alert-warn'}`}
-            style={{ marginBottom: '0.85rem', padding: '0.55rem 0.75rem' }}
+            style={{ marginBottom: '0.85rem', padding: '0.55rem 0.75rem', flexDirection: 'column', alignItems: 'stretch', gap: '0.35rem' }}
           >
-            <span className="small">{refreshBanner.text}</span>
-            <button className="btn btn-xs" onClick={() => setRefreshBanner(null)}>
-              OK
-            </button>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="small">{refreshBanner.text}</span>
+              <div className="row" style={{ gap: '0.3rem' }}>
+                {refreshBanner.playerId &&
+                  refreshBanner.providers?.some(
+                    (pr) => pr.retry_eligible || ['FAILED', 'UNAVAILABLE', 'RATE_LIMITED'].includes(pr.status),
+                  ) && (
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      disabled={busy}
+                      onClick={() => handleQuickRefresh(refreshBanner.playerId!)}
+                    >
+                      <RefreshCw size={11} /> Retry Failed
+                    </button>
+                  )}
+                <button type="button" className="btn btn-xs" onClick={() => setRefreshBanner(null)}>
+                  OK
+                </button>
+              </div>
+            </div>
+            {refreshBanner.providers && refreshBanner.providers.length > 0 && (
+              <div className="row" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                {refreshBanner.providers.map((pr) => (
+                  <span
+                    key={pr.provider}
+                    className={`badge ${pr.status === 'SUCCESS' ? 'badge-ok' : pr.status === 'FAILED' ? 'badge-danger' : 'badge-warn'}`}
+                    title={pr.failure_reason || pr.summary}
+                  >
+                    {pr.provider}: {pr.status}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -437,6 +474,12 @@ export const PlayerRegistryView: React.FC<Props> = ({
                           <span className="badge mono">{p.normalized_strength != null ? `#${idx + 1}` : 'Unranked'}</span>
                           <strong style={{ fontSize: '0.95rem' }}>{p.display_name}</strong>
                           {p.primary_role && <span className="badge">{p.primary_role}</span>}
+                          {p.stats_stale && <span className="badge badge-warn">Stale</span>}
+                          {p.availability_status && p.availability_status !== 'AVAILABLE' && (
+                            <span className={`badge ${p.availability_status === 'UNAVAILABLE' ? 'badge-danger' : 'badge-warn'}`}>
+                              {p.availability_status.replace('_', ' ')}
+                            </span>
+                          )}
                           {p.is_seeded && <span className="badge badge-warn">DEMO SAMPLE</span>}
                         </div>
                         <div className="small muted mono" style={{ marginTop: '0.15rem' }}>

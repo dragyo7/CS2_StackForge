@@ -29,6 +29,7 @@ from app.providers.steam import SteamProvider
 from app.services.steam_parser import is_valid_steam_id64, normalize_steam_url_or_id, parse_import_line
 from app.schemas import (
     AliasOut,
+    AvailabilityUpdate,
     BulkImportEntryResult,
     BulkImportRequest,
     BulkImportResponse,
@@ -591,6 +592,10 @@ def to_players_out_batch(
                 provider=row.provider,
                 status=row.status,
                 summary=row.summary_text,
+                failure_reason=row.failure_reason,
+                retry_eligible=bool(row.retry_eligible),
+                data_freshness=row.data_freshness,
+                last_successful_at=row.last_successful_at,
                 fetched_at=row.fetched_at,
             )
         )
@@ -656,6 +661,9 @@ def to_players_out_batch(
                 refresh_error=None if (private_profile or not viewer_is_admin) else p.refresh_error,
                 profile_visibility=p.profile_visibility,
                 stats_visibility=cp.stats_visibility,
+                availability_status=cp.availability_status or "AVAILABLE",
+                availability_note=None if private_profile else cp.availability_note,
+                availability_updated_at=None if private_profile else cp.availability_updated_at,
                 manual_rating=cp.manual_rating,
                 premier_rating=None if host_only_stats else cp.premier_rating,
                 premier_source=None if host_only_stats else cp.premier_source,
@@ -1115,6 +1123,30 @@ def update_card_settings(
     return get_player_profile(db, community_id, community_player_id)
 
 
+def update_player_availability(
+    db: Session,
+    community_id: str,
+    community_player_id: str,
+    payload: AvailabilityUpdate,
+    *,
+    viewer_is_admin: bool = True,
+    viewer_steam_id64: str | None = None,
+) -> PlayerOut:
+    cp = _get_cp_or_404(db, community_id, community_player_id)
+    if not viewer_is_admin:
+        if not viewer_steam_id64 or cp.player.steam_id64 != viewer_steam_id64:
+            raise HTTPException(
+                status_code=403,
+                detail="Members can only update availability for their own linked Steam profile.",
+            )
+    cp.availability_status = payload.availability_status
+    cp.availability_note = payload.availability_note.strip()[:200] if payload.availability_note and payload.availability_note.strip() else None
+    cp.availability_updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(cp)
+    return to_player_out(db, cp, viewer_is_admin=viewer_is_admin)
+
+
 def compare_players(
     db: Session,
     community_id: str,
@@ -1367,6 +1399,8 @@ async def refresh_player_profile(
                                 provider="steam_profile",
                                 status="FAILED",
                                 summary=f"Steam refresh error: {steam_exc}",
+                                failure_reason=str(steam_exc)[:300],
+                                retry_eligible=True,
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1405,6 +1439,8 @@ async def refresh_player_profile(
                                     provider="steam_profile",
                                     status=normalize_v2_status(s_res.status),
                                     summary=s_res.summary,
+                                    failure_reason=s_res.failure_reason,
+                                    retry_eligible=bool(s_res.retry_eligible),
                                     cache_hit=False,
                                     fetched_at=now,
                                 )
@@ -1428,6 +1464,8 @@ async def refresh_player_profile(
                                     provider="steam_bans",
                                     status=normalize_v2_status(b_res.status),
                                     summary=b_res.summary,
+                                    failure_reason=b_res.failure_reason,
+                                    retry_eligible=bool(b_res.retry_eligible),
                                     cache_hit=False,
                                     fetched_at=now,
                                 )
@@ -1466,6 +1504,8 @@ async def refresh_player_profile(
                                 provider="faceit",
                                 status="FAILED",
                                 summary=f"FACEIT refresh error: {faceit_exc}",
+                                failure_reason=str(faceit_exc)[:300],
+                                retry_eligible=True,
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1514,6 +1554,8 @@ async def refresh_player_profile(
                                 provider="faceit",
                                 status=normalize_v2_status(f_res.status),
                                 summary=f_res.summary,
+                                failure_reason=f_res.failure_reason,
+                                retry_eligible=bool(f_res.retry_eligible),
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1552,6 +1594,8 @@ async def refresh_player_profile(
                                 provider="leetify",
                                 status="FAILED",
                                 summary=f"Leetify refresh error: {leetify_exc}",
+                                failure_reason=str(leetify_exc)[:300],
+                                retry_eligible=True,
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1705,6 +1749,8 @@ async def refresh_player_profile(
                                 provider="leetify",
                                 status=normalize_v2_status(l_res.status),
                                 summary=l_res.summary,
+                                failure_reason=l_res.failure_reason,
+                                retry_eligible=bool(l_res.retry_eligible),
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1743,6 +1789,8 @@ async def refresh_player_profile(
                                 provider="cswatch",
                                 status="FAILED",
                                 summary=f"CSWatch refresh error: {cw_exc}",
+                                failure_reason=str(cw_exc)[:300],
+                                retry_eligible=True,
                                 cache_hit=False,
                                 fetched_at=now,
                             )
@@ -1812,12 +1860,12 @@ async def refresh_player_profile(
                                 provider="cswatch",
                                 status=normalize_v2_status(cw_res.status),
                                 summary=cw_res.summary,
+                                failure_reason=cw_res.failure_reason,
+                                retry_eligible=bool(cw_res.retry_eligible),
                                 cache_hit=False,
                                 fetched_at=now,
                             )
                         )
-
-            s.commit()
 
             statuses = [pr.status for pr in prov_results]
             if any(st == "SUCCESS" for st in statuses) and any(
@@ -1836,6 +1884,16 @@ async def refresh_player_profile(
                 overall_status = "FAILED"
             else:
                 overall_status = statuses[0] if statuses else normalize_v2_status(player.refresh_status)
+
+            failed_prs = [
+                pr for pr in prov_results if pr.status in ("RATE_LIMITED", "FAILED", "UNAVAILABLE", "PARTIAL")
+            ]
+            if overall_status == "SUCCESS":
+                player.refresh_error = None
+            elif failed_prs:
+                player.refresh_error = "; ".join(f"{pr.provider}: {pr.summary}" for pr in failed_prs)[:255]
+
+            s.commit()
 
             all_cached_out = bool(prov_results) and all(pr.cache_hit for pr in prov_results)
             msg = (
@@ -1868,8 +1926,11 @@ async def refresh_all_players(
     community_id: str,
     force: bool = False,
     session_factory=None,
+    max_concurrency: int = 3,
 ) -> dict:
-    """Refreshes active players with TTL skips, concurrent 4-provider fetches, single-flight safety, and error isolation."""
+    """Refreshes active players with controlled concurrency, TTL skips, single-flight safety, and error isolation."""
+    import asyncio as _asyncio
+
     with open_session_scope(db, session_factory) as s:
         cps = s.scalars(
             select(CommunityPlayer)
@@ -1883,18 +1944,22 @@ async def refresh_all_players(
         ).all()
         targets = [(cp.id, cp.display_name, cp.player.steam_id64, cp.player.refresh_status) for cp in cps]
 
-    results = []
-    for cp_id, disp_name, cp_sid, prev_refresh_status in targets:
-        try:
-            res = await refresh_player_profile(
-                db if session_factory is None else None,
-                community_id,
-                cp_id,
-                force=force,
-                session_factory=session_factory,
-            )
-            results.append(
-                {
+    # When caller passes a single shared Session (e.g. unit test without session_factory), keep concurrency=1
+    # because SQLAlchemy Sessions are not safe for concurrent async sharing.
+    effective_concurrency = 1 if session_factory is None else max(1, min(5, max_concurrency))
+    sem = _asyncio.Semaphore(effective_concurrency)
+
+    async def _run_one(cp_id: str, disp_name: str, cp_sid: str | None, prev_refresh_status: str) -> dict:
+        async with sem:
+            try:
+                res = await refresh_player_profile(
+                    db if session_factory is None else None,
+                    community_id,
+                    cp_id,
+                    force=force,
+                    session_factory=session_factory,
+                )
+                return {
                     "id": cp_id,
                     "display_name": disp_name,
                     "steam_id64": cp_sid,
@@ -1905,10 +1970,8 @@ async def refresh_all_players(
                     "message": res.message,
                     "provider_results": [pr.model_dump() for pr in res.provider_results],
                 }
-            )
-        except Exception as exc:
-            results.append(
-                {
+            except Exception as exc:
+                return {
                     "id": cp_id,
                     "display_name": disp_name,
                     "steam_id64": cp_sid,
@@ -1919,7 +1982,12 @@ async def refresh_all_players(
                     "message": f"Refresh failed cleanly without overwriting data: {exc}",
                     "provider_results": [],
                 }
-            )
+
+    results = list(
+        await _asyncio.gather(
+            *(_run_one(cp_id, disp_name, cp_sid, prev_status) for cp_id, disp_name, cp_sid, prev_status in targets)
+        )
+    )
     from app.services import scheduler as _scheduler
 
     failed_items = [r for r in results if r.get("status") in ("FAILED", "UNAVAILABLE")]

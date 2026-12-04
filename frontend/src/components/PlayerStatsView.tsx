@@ -61,7 +61,18 @@ export const PlayerStatsView: React.FC<Props> = ({
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [refreshProvider, setRefreshProvider] = useState<string>('all');
-  const [refreshResult, setRefreshResult] = useState<{ text: string; status: string; providers?: { provider: string; status: string; summary: string; cache_hit?: boolean }[] } | null>(null);
+  const [refreshResult, setRefreshResult] = useState<{
+    text: string;
+    status: string;
+    providers?: {
+      provider: string;
+      status: string;
+      summary: string;
+      failure_reason?: string | null;
+      retry_eligible?: boolean;
+      cache_hit?: boolean;
+    }[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Compare state
@@ -125,11 +136,11 @@ export const PlayerStatsView: React.FC<Props> = ({
     };
   }, [mode, compareA, compareB]);
 
-  const handleRefreshProfile = async (force: boolean) => {
+  const handleRefreshProfile = async (force: boolean, providerOverride?: string) => {
     if (!activeId) return;
     setBusy(true);
     try {
-      const res = await api.refreshPlayerProfile(activeId, force, refreshProvider);
+      const res = await api.refreshPlayerProfile(activeId, force, providerOverride || refreshProvider);
       setProfile(res.profile);
       setRefreshResult({
         text: res.message,
@@ -143,6 +154,17 @@ export const PlayerStatsView: React.FC<Props> = ({
       setBusy(false);
     }
   };
+
+  const retryableProviders = (refreshResult?.providers || []).filter(
+    (pr) => pr.retry_eligible || ['FAILED', 'UNAVAILABLE', 'RATE_LIMITED', 'PARTIAL'].includes(pr.status),
+  );
+  const retryTargetScope = (() => {
+    if (retryableProviders.length === 1) {
+      const p = retryableProviders[0].provider;
+      return p.startsWith('steam') ? 'steam' : p;
+    }
+    return 'all';
+  })();
 
   const handleAddStat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -528,17 +550,51 @@ export const PlayerStatsView: React.FC<Props> = ({
                       </button>
                     </div>
                     {refreshResult.providers && refreshResult.providers.length > 0 && (
-                      <div className="row" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
-                        {refreshResult.providers.map((pr) => (
-                          <span
-                            key={pr.provider}
-                            className={`badge ${pr.status === 'SUCCESS' ? 'badge-ok' : pr.status === 'FAILED' ? 'badge-danger' : 'badge-warn'}`}
-                            title={pr.summary}
+                      <div className="row" style={{ gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                        <div className="row" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                          {refreshResult.providers.map((pr) => (
+                            <span
+                              key={pr.provider}
+                              className={`badge ${pr.status === 'SUCCESS' ? 'badge-ok' : pr.status === 'FAILED' ? 'badge-danger' : 'badge-warn'}`}
+                              title={pr.failure_reason || pr.summary}
+                            >
+                              {pr.provider}: {pr.status}{pr.cache_hit ? ' (cache)' : ''}
+                            </span>
+                          ))}
+                        </div>
+                        {retryableProviders.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={busy}
+                            onClick={() => handleRefreshProfile(true, retryTargetScope)}
                           >
-                            {pr.provider}: {pr.status}{pr.cache_hit ? ' (cache)' : ''}
-                          </span>
-                        ))}
+                            <RefreshCw size={11} /> Retry Failed
+                          </button>
+                        )}
                       </div>
+                    )}
+                    {retryableProviders.length > 0 && (
+                      <div className="small muted">
+                        {retryableProviders.map((pr) => `${pr.provider}: ${pr.failure_reason || pr.summary}`).join(' • ')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(profile.player.stats_stale || profile.player.normalized_strength == null) && (
+                  <div className="alert alert-warn" style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', justifyContent: 'space-between' }}>
+                    <span className="small">
+                      {profile.player.normalized_strength == null
+                        ? !profile.player.steam_id64
+                          ? 'Insufficient Data: No SteamID64 linked yet. Link a Steam profile to pull Premier/Leetify/FACEIT stats.'
+                          : 'Insufficient Data: External providers returned no verified ladder ratings or < 5 match samples yet.'
+                        : 'Stale Data: Cached stats are older than the freshness threshold — run Force Refresh to pull latest CS2 matches.'}
+                    </span>
+                    {(profile.player.steam_id64 || profile.player.vanity_name) && (
+                      <button type="button" className="btn btn-xs" disabled={busy} onClick={() => handleRefreshProfile(true, 'all')}>
+                        <RefreshCw size={11} /> Refresh Now
+                      </button>
                     )}
                   </div>
                 )}
@@ -698,11 +754,16 @@ export const PlayerStatsView: React.FC<Props> = ({
                         <div key={ps.provider} className="player-row" style={{ padding: '0.4rem 0.6rem' }}>
                           <div>
                             <strong className="small">{ps.provider}</strong>
-                            <div className="small muted">{ps.summary}</div>
+                            <div className="small muted">{ps.failure_reason || ps.summary}</div>
                           </div>
-                          <span className={`badge ${ps.status === 'OK' ? 'badge-ok' : ps.status === 'FLAGGED' ? 'badge-danger' : ''}`}>
-                            {ps.status}
-                          </span>
+                          <div className="row" style={{ gap: '0.3rem' }}>
+                            {ps.data_freshness && ps.data_freshness !== 'FRESH' && (
+                              <span className="badge badge-warn">{ps.data_freshness}</span>
+                            )}
+                            <span className={`badge ${ps.status === 'OK' ? 'badge-ok' : ps.status === 'FLAGGED' ? 'badge-danger' : ''}`}>
+                              {ps.status}
+                            </span>
+                          </div>
                         </div>
                       ))}
                     </div>

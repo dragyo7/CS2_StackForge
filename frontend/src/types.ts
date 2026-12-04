@@ -3,11 +3,16 @@ export type RoleType = 'Entry' | 'Rifler' | 'AWPer' | 'Support' | 'Lurker' | 'IG
 export const ROLES: RoleType[] = ['Entry', 'Rifler', 'AWPer', 'Support', 'Lurker', 'IGL'];
 
 export type HumourIntensity = 'MILD' | 'SPICY' | 'SAVAGE';
+export type AvailabilityStatus = 'AVAILABLE' | 'MAYBE' | 'UNAVAILABLE' | 'IN_QUEUE';
 
 export interface ProviderStatus {
   provider: string;
   status: string;
   summary: string;
+  failure_reason?: string | null;
+  retry_eligible?: boolean;
+  data_freshness?: string | null;
+  last_successful_at?: string | null;
   fetched_at: string | null;
 }
 
@@ -246,6 +251,9 @@ export interface Player {
   refresh_error: string | null;
   profile_visibility: string;
   stats_visibility: string;
+  availability_status?: AvailabilityStatus;
+  availability_note?: string | null;
+  availability_updated_at?: string | null;
   manual_rating?: number | null;
   premier_rating: number | null;
   premier_source: string | null;
@@ -282,6 +290,8 @@ export interface ProviderRefreshResult {
   provider: string;
   status: string;
   summary: string;
+  failure_reason?: string | null;
+  retry_eligible?: boolean;
   cache_hit: boolean;
   fetched_at: string | null;
 }
@@ -412,6 +422,10 @@ export interface Proposal {
     avg_confidence: number;
     data_coverage_pct?: number;
     confidence_label: string;
+    aim_utility_comparison?: string;
+    rating_comparison?: string;
+    confidence_summary?: string;
+    grouping_rationale?: string[];
     manual_only_count: number;
     manual_only_players: string[];
     stale_count?: number;

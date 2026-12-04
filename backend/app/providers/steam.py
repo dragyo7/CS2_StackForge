@@ -99,10 +99,20 @@ class SteamProvider:
                     status="NOT_FOUND",
                     summary="Steam profile not found for SteamID64.",
                 )
+            if resp.status_code == 429:
+                return ProviderResult(
+                    provider="steam_profile",
+                    status="RATE_LIMITED",
+                    failure_reason="HTTP 429 rate limited by Steam Community XML",
+                    retry_eligible=True,
+                    summary="Steam public XML rate limit reached (HTTP 429).",
+                )
             if resp.status_code != 200:
                 return ProviderResult(
                     provider="steam_profile",
                     status="UNAVAILABLE",
+                    failure_reason=f"HTTP {resp.status_code} from Steam public XML",
+                    retry_eligible=resp.status_code >= 500,
                     summary=f"Steam public XML unavailable (HTTP {resp.status_code}).",
                 )
             root = ET.fromstring(resp.text)
@@ -128,10 +138,12 @@ class SteamProvider:
                     "source": "steam_community_xml",
                 },
             )
-        except Exception:
+        except Exception as exc:
             return ProviderResult(
                 provider="steam_profile",
                 status="UNAVAILABLE",
+                failure_reason=str(exc)[:250] or "Steam public XML request timed out or failed.",
+                retry_eligible=True,
                 summary="Steam public XML request timed out or failed.",
             )
 
@@ -149,11 +161,24 @@ class SteamProvider:
                     f"{self.BASE_URL}/ISteamUser/GetPlayerSummaries/v2/",
                     params={"key": self.api_key, "steamids": ",".join(steam_ids[:100])},
                 )
+            if resp.status_code == 429:
+                return {
+                    sid: ProviderResult(
+                        provider="steam_profile",
+                        status="RATE_LIMITED",
+                        failure_reason="HTTP 429 rate limited by Steam Web API",
+                        retry_eligible=True,
+                        summary="Steam summaries rate limit reached (HTTP 429).",
+                    )
+                    for sid in steam_ids
+                }
             if resp.status_code != 200:
                 return {
                     sid: ProviderResult(
                         provider="steam_profile",
                         status="UNAVAILABLE",
+                        failure_reason=f"HTTP {resp.status_code} from Steam summaries API",
+                        retry_eligible=resp.status_code >= 500,
                         summary=f"Steam summaries unavailable (HTTP {resp.status_code}).",
                     )
                     for sid in steam_ids
@@ -185,11 +210,13 @@ class SteamProvider:
                         },
                     )
             return results
-        except Exception:
+        except Exception as exc:
             return {
                 sid: ProviderResult(
                     provider="steam_profile",
                     status="UNAVAILABLE",
+                    failure_reason=str(exc)[:250] or "Steam summaries request timed out or failed.",
+                    retry_eligible=True,
                     summary="Steam summaries request timed out or failed.",
                 )
                 for sid in steam_ids
@@ -217,11 +244,24 @@ class SteamProvider:
                     f"{self.BASE_URL}/ISteamUser/GetPlayerBans/v1/",
                     params={"key": self.api_key, "steamids": ",".join(steam_ids[:100])},
                 )
+            if resp.status_code == 429:
+                return {
+                    sid: ProviderResult(
+                        provider="steam_bans",
+                        status="RATE_LIMITED",
+                        failure_reason="HTTP 429 rate limited by Steam Web API",
+                        retry_eligible=True,
+                        summary="Steam bans endpoint rate limit reached (HTTP 429).",
+                    )
+                    for sid in steam_ids
+                }
             if resp.status_code != 200:
                 return {
                     sid: ProviderResult(
                         provider="steam_bans",
                         status="UNAVAILABLE",
+                        failure_reason=f"HTTP {resp.status_code} from Steam bans API",
+                        retry_eligible=resp.status_code >= 500,
                         summary=f"Steam bans endpoint unavailable (HTTP {resp.status_code}).",
                     )
                     for sid in steam_ids
@@ -275,11 +315,13 @@ class SteamProvider:
                     },
                 )
             return results
-        except Exception:
+        except Exception as exc:
             return {
                 sid: ProviderResult(
                     provider="steam_bans",
                     status="UNAVAILABLE",
+                    failure_reason=str(exc)[:250] or "Steam bans request timed out or failed.",
+                    retry_eligible=True,
                     summary="Steam bans request timed out or failed.",
                 )
                 for sid in steam_ids

@@ -221,10 +221,13 @@ def evaluate_split(
     avg_b = round(sum(eff_b) / 5.0, 2)
     strength_diff = round(abs(avg_a - avg_b), 2)
 
-    # Split insufficient-data players evenly so one side never receives all unrated accounts
+    # Split insufficient-data and low-confidence players evenly so uncertainty never stacks on one side
     unrated_a = sum(1 for p in team_a_players if p.normalized_strength is None)
     unrated_b = sum(1 for p in team_b_players if p.normalized_strength is None)
     unknown_count_gap = abs(unrated_a - unrated_b)
+    avg_conf_a = sum(p.confidence for p in team_a_players) / 5.0
+    avg_conf_b = sum(p.confidence for p in team_b_players) / 5.0
+    confidence_gap = round(abs(avg_conf_a - avg_conf_b), 3)
 
     # Top-end skill parity among rated players
     top2_a = sum(sorted(eff_a, reverse=True)[:2]) / 2.0
@@ -274,6 +277,7 @@ def evaluate_split(
     objective_score = round(
         strength_diff * 2.4
         + unknown_count_gap * 3.5
+        + confidence_gap * 1.4
         + top_carry_gap * 0.45
         + aim_gap * (0.28 * aim_cov)
         + util_gap * (0.24 * util_cov)
@@ -306,6 +310,7 @@ def evaluate_split(
         objective_components={
             "strength_gap": strength_diff,
             "unknown_count_gap": float(unknown_count_gap),
+            "confidence_gap": confidence_gap,
             "top_carry_gap": top_carry_gap,
             "aim_gap": round(aim_gap * aim_cov, 3),
             "utility_gap": round(util_gap * util_cov, 3),
@@ -539,6 +544,76 @@ def build_explanation(
     stale_count = sum(1 for p in players_list if p.stats_stale)
     tracked_combat = sum(1 for p in players_list if p.stats_sample_size >= 5)
 
+    # Aim & utility differences (natural CS2 lobby language)
+    aim_a, an_a = _avg_metric(team_a_sorted, "aim_rating")
+    aim_b, an_b = _avg_metric(team_b_sorted, "aim_rating")
+    util_a, un_a = _avg_metric(team_a_sorted, "utility_rating")
+    util_b, un_b = _avg_metric(team_b_sorted, "utility_rating")
+
+    aim_diff_txt = "Aim telemetry is partial across the lobby."
+    if an_a >= 2 and an_b >= 2 and aim_a is not None and aim_b is not None:
+        aim_gap_val = round(abs(aim_a - aim_b), 1)
+        if aim_gap_val < 2.0:
+            aim_diff_txt = f"Aim mechanics are virtually even (Team A {aim_a:.1f} vs Team B {aim_b:.1f})."
+        else:
+            aim_leader = "Team A" if aim_a > aim_b else "Team B"
+            aim_diff_txt = f"{aim_leader} holds a +{aim_gap_val:.1f} Aim Rating edge ({aim_a:.1f} vs {aim_b:.1f})."
+
+    util_diff_txt = "Utility usage telemetry is partial across the lobby."
+    if un_a >= 2 and un_b >= 2 and util_a is not None and util_b is not None:
+        util_gap_val = round(abs(util_a - util_b), 1)
+        if util_gap_val < 2.0:
+            util_diff_txt = f"Utility support is evenly matched (Team A {util_a:.1f} vs Team B {util_b:.1f})."
+        else:
+            util_leader = "Team A" if util_a > util_b else "Team B"
+            util_diff_txt = f"{util_leader} brings a +{util_gap_val:.1f} Utility Rating edge ({util_a:.1f} vs {util_b:.1f})."
+    aim_utility_comparison = f"{aim_diff_txt} {util_diff_txt}"
+
+    # Rating differences across real tracked scales (Premier CSR, FACEIT ELO, Leetify)
+    rating_parts: list[str] = [
+        f"Composite rating balance: Team A {split.team_a_strength:.1f} vs Team B {split.team_b_strength:.1f} (gap {split.strength_diff:.1f})."
+    ]
+    prem_a, pn_a = _avg_metric(team_a_sorted, "premier_rating")
+    prem_b, pn_b = _avg_metric(team_b_sorted, "premier_rating")
+    if pn_a >= 1 and pn_b >= 1 and prem_a is not None and prem_b is not None:
+        rating_parts.append(f"Premier CSR avg: Team A {round(prem_a):,} vs Team B {round(prem_b):,}.")
+    fac_a, fn_a = _avg_metric(team_a_sorted, "faceit_elo")
+    fac_b, fn_b = _avg_metric(team_b_sorted, "faceit_elo")
+    if fn_a >= 1 and fn_b >= 1 and fac_a is not None and fac_b is not None:
+        rating_parts.append(f"FACEIT avg: Team A {round(fac_a)} ELO vs Team B {round(fac_b)} ELO.")
+    if split.objective_components.get("confidence_gap", 0.0) <= 0.12:
+        rating_parts.append("Data reliability is balanced evenly between both lineups.")
+    else:
+        rating_parts.append("One side carries slightly more unverified/low-confidence history; review player badges below.")
+    rating_comparison = " ".join(rating_parts)
+
+    # Grouping rationale in natural CS2 lobby terms
+    grouping_rationale: list[str] = [
+        f"Top fragger & anchor balance: {top_a.display_name} anchors Team A alongside {low_a.display_name}, mirrored by {top_b.display_name} and {low_b.display_name} on Team B."
+    ]
+    if constraints_honored:
+        grouping_rationale.append("Lobby locks & pair rules applied: " + "; ".join(constraints_honored) + ".")
+    if roles_a.get("AWPer", 0) and roles_b.get("AWPer", 0):
+        grouping_rationale.append("Primary AWPers are split across opposite sides so neither squad lacks an AWP presence.")
+    if roles_a.get("IGL", 0) and roles_b.get("IGL", 0):
+        grouping_rationale.append("In-game leaders (IGLs) are separated onto Team A and Team B for balanced mid-round calling.")
+    if insufficient_players:
+        grouping_rationale.append(
+            f"Unrated/incomplete-data players ({', '.join(insufficient_players)}) are distributed evenly rather than stacked on one team."
+        )
+    elif len(grouping_rationale) == 1:
+        grouping_rationale.append("Players were grouped to keep overall firepower, entry/support coverage, and recent form symmetrical.")
+
+    confidence_label = "High" if avg_conf >= 0.78 else ("Medium" if avg_conf >= 0.55 else "Insufficient Data")
+    conf_parts = [f"Lobby data confidence is {confidence_label} ({round(avg_conf * 100)}% avg across {10 - len(insufficient_players)}/10 rated players)."]
+    if insufficient_players:
+        conf_parts.append(f"Missing external ratings for: {', '.join(insufficient_players)}.")
+    if low_conf_players:
+        conf_parts.append(f"Limited sample or single-source coverage for: {', '.join(low_conf_players)}.")
+    if stale_count:
+        conf_parts.append(f"{stale_count} player(s) rely on older cached stats and should be refreshed before lock.")
+    confidence_summary = " ".join(conf_parts)
+
     good_match_parts = []
     if split.strength_diff <= 1.5:
         good_match_parts.append("Both teams have comparable overall competitive strength and should trade rounds closely.")
@@ -550,10 +625,6 @@ def build_explanation(
         )
 
     # Contrast real mechanical/utility/combat styles cleanly without inventing numbers
-    aim_a, an_a = _avg_metric(team_a_sorted, "aim_rating")
-    aim_b, an_b = _avg_metric(team_b_sorted, "aim_rating")
-    util_a, un_a = _avg_metric(team_a_sorted, "utility_rating")
-    util_b, un_b = _avg_metric(team_b_sorted, "utility_rating")
     if an_a >= 2 and an_b >= 2 and aim_a is not None and aim_b is not None:
         if aim_a >= aim_b + 2.5 and un_a >= 2 and un_b >= 2 and util_b is not None and util_a is not None and util_b >= util_a + 2.0:
             good_match_parts.append("Team A holds a mechanical aim edge, while Team B brings stronger utility fundamentals.")
@@ -595,7 +666,11 @@ def build_explanation(
         "share_summary": share_summary,
         "avg_confidence": avg_conf,
         "data_coverage_pct": data_coverage_pct,
-        "confidence_label": "High" if avg_conf >= 0.78 else ("Medium" if avg_conf >= 0.55 else "Insufficient Data"),
+        "confidence_label": confidence_label,
+        "aim_utility_comparison": aim_utility_comparison,
+        "rating_comparison": rating_comparison,
+        "confidence_summary": confidence_summary,
+        "grouping_rationale": grouping_rationale,
         "manual_only_count": len(insufficient_players),
         "manual_only_players": insufficient_players,
         "insufficient_data_players": insufficient_players,

@@ -26,6 +26,7 @@ import type {
   Player,
   Proposal,
   ProposalSnapshotPlayer,
+  ProviderRefreshResult,
   RoleType,
   SwapPreview,
 } from '../types';
@@ -35,6 +36,7 @@ import { PlayerAvatar } from './PlayerAvatar';
 interface Props {
   room: MatchRoom;
   players: Player[];
+  canAdmin?: boolean;
   onRoomUpdated: (room: MatchRoom) => void;
   onRefreshPlayers: () => Promise<void>;
   onError: (msg: string) => void;
@@ -45,6 +47,7 @@ interface Props {
 export const MatchRoomView: React.FC<Props> = ({
   room,
   players,
+  canAdmin = true,
   onRoomUpdated,
   onRefreshPlayers,
   onError,
@@ -61,8 +64,12 @@ export const MatchRoomView: React.FC<Props> = ({
   const [quickName, setQuickName] = useState('');
   const [quickSteam, setQuickSteam] = useState('');
   const [quickRole, setQuickRole] = useState<RoleType | ''>('');
-  const [pickerSort, setPickerSort] = useState<'strength' | 'premier' | 'leetify' | 'name'>('strength');
-  const [playerRefreshBanner, setPlayerRefreshBanner] = useState<string | null>(null);
+  const [pickerSort, setPickerSort] = useState<'strength' | 'available' | 'premier' | 'leetify' | 'name'>('strength');
+  const [playerRefreshBanner, setPlayerRefreshBanner] = useState<{
+    playerId: string;
+    text: string;
+    providers: ProviderRefreshResult[];
+  } | null>(null);
   const [refreshingPlayerId, setRefreshingPlayerId] = useState<string | null>(null);
 
   // Replace player state
@@ -277,12 +284,12 @@ export const MatchRoomView: React.FC<Props> = ({
     }
   };
 
-  const handleRefreshSinglePlayer = async (playerId: string) => {
+  const handleRefreshSinglePlayer = async (playerId: string, providerScope?: string) => {
     setBusy(true);
     setRefreshingPlayerId(playerId);
     setPlayerRefreshBanner(null);
     try {
-      const res = await api.refreshPlayerProfile(playerId, true);
+      const res = await api.refreshPlayerProfile(playerId, true, providerScope);
       await onRefreshPlayers();
       const refreshedRoom = await api.getRoom(room.id);
       onRoomUpdated(refreshedRoom);
@@ -290,7 +297,11 @@ export const MatchRoomView: React.FC<Props> = ({
         res.provider_results && res.provider_results.length > 0
           ? res.provider_results.map((pr) => `${pr.provider}:${pr.status}`).join(' • ')
           : res.message;
-      setPlayerRefreshBanner(`${res.profile.player.display_name} [${res.status || 'DONE'}]: ${summary}`);
+      setPlayerRefreshBanner({
+        playerId,
+        text: `${res.profile.player.display_name} [${res.status || 'DONE'}]: ${summary}`,
+        providers: res.provider_results || [],
+      });
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Individual refresh failed.');
     } finally {
@@ -576,6 +587,11 @@ export const MatchRoomView: React.FC<Props> = ({
     })
     .slice()
     .sort((a, b) => {
+      if (pickerSort === 'available') {
+        const order: Record<string, number> = { AVAILABLE: 0, IN_QUEUE: 1, MAYBE: 2, UNAVAILABLE: 3 };
+        const diff = (order[a.availability_status || 'AVAILABLE'] ?? 0) - (order[b.availability_status || 'AVAILABLE'] ?? 0);
+        if (diff !== 0) return diff;
+      }
       if (pickerSort === 'name') return a.display_name.localeCompare(b.display_name);
       if (pickerSort === 'premier') return (b.premier_rating ?? -1) - (a.premier_rating ?? -1);
       if (pickerSort === 'leetify') return (b.leetify_rating ?? -999) - (a.leetify_rating ?? -999);
@@ -913,11 +929,41 @@ export const MatchRoomView: React.FC<Props> = ({
           )}
 
           {playerRefreshBanner && (
-            <div className="alert alert-ok" style={{ marginBottom: '0.5rem', padding: '0.45rem 0.6rem' }}>
-              <span className="small">{playerRefreshBanner}</span>
-              <button className="btn btn-xs" onClick={() => setPlayerRefreshBanner(null)}>
-                OK
-              </button>
+            <div className="alert alert-ok" style={{ marginBottom: '0.5rem', padding: '0.45rem 0.6rem', flexDirection: 'column', alignItems: 'stretch', gap: '0.3rem' }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <span className="small">{playerRefreshBanner.text}</span>
+                <div className="row" style={{ gap: '0.25rem' }}>
+                  {canAdmin &&
+                    playerRefreshBanner.providers.some(
+                      (pr) => pr.retry_eligible || ['FAILED', 'UNAVAILABLE', 'RATE_LIMITED'].includes(pr.status),
+                    ) && (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        disabled={busy}
+                        onClick={() => handleRefreshSinglePlayer(playerRefreshBanner.playerId)}
+                      >
+                        Retry Failed
+                      </button>
+                    )}
+                  <button type="button" className="btn btn-xs" onClick={() => setPlayerRefreshBanner(null)}>
+                    OK
+                  </button>
+                </div>
+              </div>
+              {playerRefreshBanner.providers.length > 0 && (
+                <div className="row" style={{ gap: '0.25rem', flexWrap: 'wrap' }}>
+                  {playerRefreshBanner.providers.map((pr) => (
+                    <span
+                      key={pr.provider}
+                      className={`badge ${pr.status === 'SUCCESS' ? 'badge-ok' : pr.status === 'FAILED' ? 'badge-danger' : 'badge-warn'}`}
+                      title={pr.failure_reason || pr.summary}
+                    >
+                      {pr.provider}: {pr.status}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -940,10 +986,11 @@ export const MatchRoomView: React.FC<Props> = ({
               aria-label="Sort player picker"
               style={{ width: 'auto', fontSize: '0.78rem', padding: '0.35rem 0.5rem' }}
               value={pickerSort}
-              onChange={(e) => setPickerSort(e.target.value as 'strength' | 'premier' | 'leetify' | 'name')}
+              onChange={(e) => setPickerSort(e.target.value as 'strength' | 'available' | 'premier' | 'leetify' | 'name')}
               title="Sort player picker"
             >
               <option value="strength">Rank: Competitive</option>
+              <option value="available">Status: Available First</option>
               <option value="premier">Rank: Premier CSR</option>
               <option value="leetify">Rank: Leetify</option>
               <option value="name">Sort: Name</option>
@@ -961,6 +1008,11 @@ export const MatchRoomView: React.FC<Props> = ({
                       <div className="row" style={{ gap: '0.35rem' }}>
                         <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>{p.display_name}</span>
                         {p.primary_role && <span className="badge">{p.primary_role}</span>}
+                        {p.availability_status && p.availability_status !== 'AVAILABLE' && (
+                          <span className={`badge ${p.availability_status === 'UNAVAILABLE' ? 'badge-danger' : 'badge-warn'}`}>
+                            {p.availability_status.replace('_', ' ')}
+                          </span>
+                        )}
                       </div>
                       <div className="small muted mono">
                         {p.normalized_strength != null ? `Rating ${p.normalized_strength.toFixed(1)}` : 'Insufficient Data'}
@@ -969,18 +1021,20 @@ export const MatchRoomView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="row" style={{ gap: '0.25rem' }}>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={() => handleRefreshSinglePlayer(p.id)}
-                      disabled={busy || (!p.steam_id64 && !p.vanity_name)}
-                      aria-label={`Refresh ${p.display_name}`}
-                      title="Refresh this player only"
-                    >
-                      <RefreshCw size={11} />
-                      {refreshingPlayerId === p.id ? '...' : ''}
-                    </button>
-                    {replacingId && !inRoom ? (
+                    {canAdmin && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => handleRefreshSinglePlayer(p.id)}
+                        disabled={busy || (!p.steam_id64 && !p.vanity_name)}
+                        aria-label={`Refresh ${p.display_name}`}
+                        title="Refresh this player only"
+                      >
+                        <RefreshCw size={11} />
+                        {refreshingPlayerId === p.id ? '...' : ''}
+                      </button>
+                    )}
+                    {canAdmin && (replacingId && !inRoom ? (
                       <button className="btn btn-xs btn-primary" onClick={() => handleReplace(p.id)} disabled={busy}>
                         Swap In
                       </button>
@@ -993,7 +1047,7 @@ export const MatchRoomView: React.FC<Props> = ({
                         {inRoom ? <UserMinus size={12} /> : <UserPlus size={12} />}
                         {inRoom ? 'Remove' : 'Add'}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               );
@@ -1329,6 +1383,40 @@ export const MatchRoomView: React.FC<Props> = ({
                 <p style={{ margin: '0 0 0.75rem', fontSize: '0.88rem', color: 'var(--text-primary)' }}>
                   {activeProposal.explanation.good_match_summary || activeProposal.explanation.summary}
                 </p>
+
+                {(activeProposal.explanation.aim_utility_comparison ||
+                  activeProposal.explanation.rating_comparison ||
+                  activeProposal.explanation.confidence_summary ||
+                  (activeProposal.explanation.grouping_rationale && activeProposal.explanation.grouping_rationale.length > 0)) && (
+                  <div className="stack" style={{ gap: '0.4rem', marginBottom: '0.75rem' }}>
+                    {activeProposal.explanation.rating_comparison && (
+                      <div className="small muted">
+                        <strong style={{ color: 'var(--text-primary)' }}>Ratings &amp; Balance:</strong>{' '}
+                        {activeProposal.explanation.rating_comparison}
+                      </div>
+                    )}
+                    {activeProposal.explanation.aim_utility_comparison && (
+                      <div className="small muted">
+                        <strong style={{ color: 'var(--text-primary)' }}>Aim &amp; Utility:</strong>{' '}
+                        {activeProposal.explanation.aim_utility_comparison}
+                      </div>
+                    )}
+                    {activeProposal.explanation.confidence_summary && (
+                      <div className="small muted">
+                        <strong style={{ color: 'var(--text-primary)' }}>Data Confidence:</strong>{' '}
+                        {activeProposal.explanation.confidence_summary}
+                      </div>
+                    )}
+                    {activeProposal.explanation.grouping_rationale && activeProposal.explanation.grouping_rationale.length > 0 && (
+                      <div className="small muted">
+                        <strong style={{ color: 'var(--text-primary)' }}>Why Players Were Grouped Together:</strong>
+                        {activeProposal.explanation.grouping_rationale.map((line, i) => (
+                          <div key={i} style={{ marginTop: '0.15rem' }}>• {line}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {(activeProposal.explanation.team_a_notes || activeProposal.explanation.team_b_notes) && (
                   <div className="grid-2" style={{ gap: '0.75rem', marginBottom: '0.65rem' }}>

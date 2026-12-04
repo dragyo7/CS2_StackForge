@@ -42,6 +42,8 @@ class CSWatchProvider:
             return ProviderResult(
                 provider="cswatch",
                 status="RATE_LIMITED",
+                failure_reason="Local CSWatch 25/min fair-use cap reached",
+                retry_eligible=True,
                 summary="CSWatch fair-use rate limit reached (25/min cap); try again shortly.",
             )
         try:
@@ -60,12 +62,16 @@ class CSWatchProvider:
                 return ProviderResult(
                     provider="cswatch",
                     status="RATE_LIMITED",
+                    failure_reason="HTTP 429 rate limited by CSWatch API",
+                    retry_eligible=True,
                     summary="CSWatch rate limit reached (HTTP 429).",
                 )
             if resp.status_code != 200:
                 return ProviderResult(
                     provider="cswatch",
                     status="UNAVAILABLE",
+                    failure_reason=f"HTTP {resp.status_code} from CSWatch API",
+                    retry_eligible=resp.status_code >= 500,
                     summary=f"CSWatch API unavailable (HTTP {resp.status_code}).",
                 )
             data = resp.json()
@@ -147,9 +153,11 @@ class CSWatchProvider:
                     "steam_profile_url": data.get("steamProfileUrl"),
                 },
             )
-        except Exception:
+        except Exception as exc:
             return ProviderResult(
                 provider="cswatch",
                 status="UNAVAILABLE",
+                failure_reason=str(exc)[:250] or "CSWatch request timed out or failed.",
+                retry_eligible=True,
                 summary="CSWatch request timed out or failed.",
             )

@@ -185,6 +185,9 @@ class NormalizedPlayer:
     trade_score: float | None = None
     clutch_score: float | None = None
     # Raw verified metrics retained for CS2-native explanations & display
+    premier_rating: int | None = None
+    faceit_elo: int | None = None
+    leetify_rating: float | None = None
     aim_rating: float | None = None
     utility_rating: float | None = None
     positioning_rating: float | None = None
@@ -404,6 +407,9 @@ def normalize_player(player: PlayerInput) -> NormalizedPlayer:
         entry_score=entry_score,
         trade_score=trade_score,
         clutch_score=clutch_score,
+        premier_rating=player.premier_rating,
+        faceit_elo=player.faceit_elo,
+        leetify_rating=player.leetify_rating,
         aim_rating=player.aim_rating,
         utility_rating=player.utility_rating,
         positioning_rating=player.positioning_rating,

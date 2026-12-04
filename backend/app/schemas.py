@@ -13,6 +13,10 @@ class ProviderStatusOut(BaseModel):
     provider: str
     status: str
     summary: str
+    failure_reason: str | None = None
+    retry_eligible: bool = False
+    data_freshness: str | None = None
+    last_successful_at: datetime | None = None
     fetched_at: datetime | None = None
 
 
@@ -98,6 +102,11 @@ class PlayerCardOut(BaseModel):
     badges: list[PlayerCardBadgeOut]
     eligible_count: int
     discord_card_text: str
+
+
+class AvailabilityUpdate(BaseModel):
+    availability_status: Literal["AVAILABLE", "MAYBE", "UNAVAILABLE", "IN_QUEUE"]
+    availability_note: str | None = Field(default=None, max_length=200)
 
 
 class PlayerCardSettingsUpdate(BaseModel):
@@ -198,6 +207,9 @@ class PlayerOut(BaseModel):
     refresh_error: str | None = None
     profile_visibility: str = "COMMUNITY"
     stats_visibility: str = "COMMUNITY"
+    availability_status: str = "AVAILABLE"
+    availability_note: str | None = None
+    availability_updated_at: datetime | None = None
     manual_rating: float
     premier_rating: int | None
     premier_source: str | None
@@ -234,6 +246,8 @@ class ProviderRefreshResultOut(BaseModel):
     provider: str
     status: str  # SUCCESS | PARTIAL | PRIVATE | NOT_LINKED | NOT_CONFIGURED | RATE_LIMITED | UNAVAILABLE | FAILED
     summary: str
+    failure_reason: str | None = None
+    retry_eligible: bool = False
     cache_hit: bool = False
     fetched_at: datetime | None = None
 

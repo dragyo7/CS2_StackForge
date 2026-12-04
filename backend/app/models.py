@@ -32,10 +32,42 @@ class Community(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    visibility: Mapped[str] = mapped_column(String(24), default="PRIVATE", nullable=False)
+    description: Mapped[str | None] = mapped_column(String(400), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     members: Mapped[list["CommunityPlayer"]] = relationship(back_populates="community")
     rooms: Mapped[list["MatchRoom"]] = relationship(back_populates="community")
+
+
+class CommunityMembership(Base):
+    __tablename__ = "community_memberships"
+    __table_args__ = (
+        UniqueConstraint("community_id", "user_id", name="uq_community_membership"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    community_id: Mapped[str] = mapped_column(ForeignKey("communities.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(24), default="MEMBER", nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CommunityInvite(Base):
+    __tablename__ = "community_invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    community_id: Mapped[str] = mapped_column(ForeignKey("communities.id", ondelete="CASCADE"), nullable=False, index=True)
+    invite_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    target_role: Mapped[str] = mapped_column(String(24), default="MEMBER", nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by_name: Mapped[str] = mapped_column(String(80), default="Host", nullable=False)
+    max_uses: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Player(Base):
@@ -335,6 +367,9 @@ class CommunityPlayer(Base):
     hidden_badges_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     card_tagline_variant: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     stats_visibility: Mapped[str] = mapped_column(String(24), default="COMMUNITY", nullable=False)
+    availability_status: Mapped[str] = mapped_column(String(24), default="AVAILABLE", nullable=False)
+    availability_note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    availability_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

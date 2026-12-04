@@ -107,7 +107,7 @@ async def test_faceit_provider_contracts_with_mock_transport():
             if request.url.params.get("game_player_id") == "76561198000040404":
                 return httpx.Response(404, json={})
             if request.url.params.get("game_player_id") == "76561198000042900":
-                return httpx.Response(429, json={"error": "rate_limited"})
+                return httpx.Response(429, headers={"Retry-After": "0.1"}, json={"error": "rate_limited"})
             return httpx.Response(
                 200,
                 json={
@@ -142,7 +142,8 @@ async def test_faceit_provider_contracts_with_mock_transport():
     assert not_linked.status == "NOT_LINKED"
 
     throttled = await faceit.fetch_by_steam_id64("76561198000042900")
-    assert throttled.status == "UNAVAILABLE"
+    assert throttled.status == "RATE_LIMITED"
+    assert throttled.retry_eligible is True
 
     nick_missing = await faceit.fetch_by_nickname("missing")
     assert nick_missing.status == "NOT_FOUND"
