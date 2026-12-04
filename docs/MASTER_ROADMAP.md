@@ -45,12 +45,12 @@
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| C1 | Map-specific player intelligence (map stats, win rates, combat, sample size, confidence; no forced map pick) | `NOT STARTED` | |
-| C2 | Player chemistry (historical shared matches, win/loss, consistency, sample/confidence, insights) | `NOT STARTED` | |
-| C3 | Private community Elo (separate community ratings, result updates, confidence, duplicate/tamper protection, moderator controls, migration plan approval gate) | `NOT STARTED` | Requires migration plan & approval before non-additive schema migrations |
-| C4 | Match history & MVPs (completed records, compositions, results, MVP, summaries, progression) | `NOT STARTED` | |
-| C5 | Demo analysis evaluation & safe isolated implementation (Awpy/demoparser2 eval, licensing, perf, validation, sandboxed worker) | `NOT STARTED` | Approval required before installing large/experimental dependencies |
-| C6 | Phase C verification & `docs/PHASE_C_ADVANCED_INTELLIGENCE_REPORT.md` | `NOT STARTED` | |
+| C1 | Map-specific player intelligence (map stats, win rates, combat, sample size, confidence; no forced map pick) | `VERIFIED` | `intelligence_service.py` (`compute_player_map_intelligence`, `<3` gating, Bayesian shrinkage) + `GET /api/players/{id}/intelligence` + `PlayerStatsView.tsx` |
+| C2 | Player chemistry (historical shared matches, win/loss, consistency, sample/confidence, insights) | `VERIFIED` | `intelligence_service.py` (`compute_community_chemistry`, `<3` gating, `VOIDED` excluded) + `GET /api/community/chemistry` + `CommunityHubView.tsx` |
+| C3 | Private community Elo (separate community ratings, result updates, confidence, duplicate/tamper protection, moderator controls, migration plan approval gate) | `VERIFIED` | `match_result_service.py` (`0-0` 422, duplicate 409, moderator void/adjust, chronological Elo/confidence/tiers) + zero live DB mutation + `docs/PHASE_C_MIGRATION_PLAN.md` |
+| C4 | Match history & MVPs (completed records, compositions, results, MVP, summaries, progression) | `VERIFIED` | `POST /api/rooms/{id}/player-stats`, `GET /api/community/matches`, deterministic scoreboard MVP (`None` when absent), progression timeline |
+| C5 | Demo analysis evaluation & safe isolated implementation (Awpy/demoparser2 eval, licensing, perf, validation, sandboxed worker) | `VERIFIED` | `demo_service.py` (`PBDEMS2`, bounded `.bz2`, SHA-256, `ProcessPoolExecutor(1)`, honest `PARSER_NOT_INSTALLED`) + `POST /api/demos/analyze`; parser pip install held for approval |
+| C6 | Phase C verification & `docs/PHASE_C_ADVANCED_INTELLIGENCE_REPORT.md` | `VERIFIED` | Pytest `55/55`, Ruff/Bandit clean, `tsc` clean, Vitest `8/8`, Vite build clean, Playwright+axe `1/1` |
 
 ---
 
@@ -74,9 +74,19 @@
   - **Files changed:** `backend/app/services/room_service.py`, `backend/app/services/import_service.py`, `backend/app/services/player_service.py`, `backend/app/routes/platform.py`, `backend/tests/test_security_and_modes.py`, `backend/tests/test_stage_a2_reliability.py`, `docs/RELEASE_READINESS_REPORT.md`, `docs/MASTER_ROADMAP.md`.
   - **Tests verified:** Ruff pass, Bandit `0` issues, `pip check` pass, `pip-audit` `0` CVEs, Pytest `50/50` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass, Docker `uid=999(stackforge)`, PostgreSQL 16 live smoke pass.
   - **Dependencies introduced:** None.
+
+- **2026-12-04 (Phase C Advanced CS2 Intelligence):**
+  - **Files changed:** `backend/app/services/{intelligence_service,demo_service,match_result_service}.py`, `backend/app/routes/{players,rooms,platform}.py`, `backend/app/schemas.py`, `backend/tests/test_phase_c_intelligence.py`, `frontend/src/{types,api}.ts`, `frontend/src/components/{PlayerStatsView,MatchRoomView,CommunityHubView}.tsx`, `docs/{PHASE_C_MIGRATION_PLAN,PHASE_C_ADVANCED_INTELLIGENCE_REPORT,MASTER_ROADMAP}.md`.
+  - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `55/55` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass.
+  - **Dependencies introduced:** None (optional `demoparser2` install documented and held for approval; zero DB schema migration executed).
   - **Decisions requiring approval:** Pending before Phase C3 schema migration plan and Phase C5 demo parser dependency install.
 
 - **2026-12-04 (Phase B Product Completeness):**
   - **Files changed:** `backend/app/providers/{external,steam,cswatch}.py`, `backend/app/models.py`, `backend/app/migrations.py`, `backend/app/schemas.py`, `backend/app/services/{player_service,auth_service,community_service}.py`, `backend/app/routes/{platform,players,rooms}.py`, `backend/app/optimizer/{normalizer,engine}.py`, `backend/tests/{test_provider_contracts,test_phase_b_completeness}.py`, `frontend/src/{types,api,App}.ts*`, `frontend/src/components/{CommunityHubView,LandingAuthView,MatchRoomView,PlayerRegistryView,PlayerStatsView}.tsx`, `frontend/src/__tests__/api.test.ts`, `frontend/tests/e2e/smoke.spec.ts`, `docs/PHASE_B_PRODUCT_COMPLETION_REPORT.md`, `docs/MASTER_ROADMAP.md`.
   - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `53/53` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass across all 8 views.
   - **Dependencies introduced:** None.
+
+- **2026-12-04 (Phase C Advanced CS2 Intelligence):**
+  - **Files changed:** `backend/app/services/{intelligence_service,demo_service,match_result_service}.py`, `backend/app/routes/{players,rooms,platform}.py`, `backend/app/schemas.py`, `backend/tests/test_phase_c_intelligence.py`, `frontend/src/{types,api}.ts`, `frontend/src/components/{PlayerStatsView,MatchRoomView,CommunityHubView}.tsx`, `docs/{PHASE_C_MIGRATION_PLAN,PHASE_C_ADVANCED_INTELLIGENCE_REPORT,MASTER_ROADMAP}.md`.
+  - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `55/55` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass.
+  - **Dependencies introduced:** None (optional `demoparser2` install documented and held for approval; zero DB schema migration executed).

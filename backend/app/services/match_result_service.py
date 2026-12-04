@@ -117,6 +117,12 @@ def record_match_result(
             detail=f"Unsupported map '{payload.map_played}'. Expected one of: {', '.join(VALID_CS2_MAPS)}.",
         )
 
+    if payload.team_a_score == 0 and payload.team_b_score == 0:
+        raise HTTPException(
+            status_code=422,
+            detail="A completed match result cannot have a 0-0 score.",
+        )
+
     if payload.team_a_score > payload.team_b_score:
         inferred_winner = "A"
     elif payload.team_b_score > payload.team_a_score:
@@ -137,6 +143,16 @@ def record_match_result(
     existing = db.scalar(select(MatchResult).where(MatchResult.room_id == room.id))
 
     if existing:
+        if not payload.allow_moderator_correction:
+            raise HTTPException(
+                status_code=409,
+                detail="Match result already recorded for this room. Enable moderator correction with a reason to revise it.",
+            )
+        if not (payload.correction_reason and payload.correction_reason.strip()):
+            raise HTTPException(
+                status_code=422,
+                detail="Moderator result correction requires a non-empty correction_reason.",
+            )
         existing.map_played = raw_map
         existing.team_a_score = payload.team_a_score
         existing.team_b_score = payload.team_b_score
@@ -144,6 +160,7 @@ def record_match_result(
         existing.external_match_url = payload.external_match_url
         existing.demo_reference = payload.demo_reference
         existing.result_source = payload.result_source
+        existing.validation_status = "CONFIRMED"
         existing.notes = payload.notes.strip() if payload.notes else None
         existing.recorded_by = payload.recorded_by.strip()
         existing.played_at = played_at
@@ -177,7 +194,7 @@ def record_match_result(
         AuditEvent(
             community_id=community_id,
             room_id=room.id,
-            event_type="MATCH_RESULT_RECORDED",
+            event_type="MATCH_RESULT_CORRECTED" if existing else "MATCH_RESULT_RECORDED",
             actor=payload.recorded_by.strip(),
             payload_json=json.dumps(
                 {
@@ -185,6 +202,7 @@ def record_match_result(
                     "score": f"{payload.team_a_score}-{payload.team_b_score}",
                     "winner_side": winner,
                     "result_source": payload.result_source,
+                    "correction_reason": payload.correction_reason.strip() if payload.correction_reason else None,
                 }
             ),
         )
@@ -194,16 +212,218 @@ def record_match_result(
     return to_match_result_out(res_row)
 
 
+def void_match_result(db: Session, community_id: str, room_id: str, reason: str, actor: str = "Moderator") -> MatchResultOut:
+    clean_reason = reason.strip()
+    if len(clean_reason) < 3:
+        raise HTTPException(status_code=422, detail="Provide a valid reason (min 3 characters) to void a match result.")
+    res = db.scalar(select(MatchResult).where(MatchResult.room_id == room_id, MatchResult.community_id == community_id))
+    if not res:
+        raise HTTPException(status_code=404, detail="Match result not found for this room.")
+    res.validation_status = "VOIDED"
+    db.add(
+        AuditEvent(
+            community_id=community_id,
+            room_id=room_id,
+            event_type="MATCH_RESULT_VOIDED",
+            actor=actor.strip()[:120],
+            payload_json=json.dumps({"result_id": res.id, "reason": clean_reason[:300]}),
+        )
+    )
+    db.commit()
+    db.refresh(res)
+    return to_match_result_out(res)
+
+
+def record_moderator_elo_adjustment(
+    db: Session,
+    community_id: str,
+    community_player_id: str,
+    delta: float,
+    reason: str,
+    actor: str = "Moderator",
+) -> dict:
+    if delta == 0 or not (-200.0 <= delta <= 200.0):
+        raise HTTPException(status_code=422, detail="Elo adjustment delta must be non-zero within [-200, +200].")
+    clean_reason = reason.strip()
+    if len(clean_reason) < 3:
+        raise HTTPException(status_code=422, detail="Moderator Elo adjustment requires a reason (min 3 characters).")
+    cp = db.scalar(
+        select(CommunityPlayer).where(
+            CommunityPlayer.id == community_player_id,
+            CommunityPlayer.community_id == community_id,
+            CommunityPlayer.is_active.is_(True),
+        )
+    )
+    if not cp:
+        raise HTTPException(status_code=404, detail="Community player not found.")
+    ev = AuditEvent(
+        community_id=community_id,
+        room_id=None,
+        event_type="COMMUNITY_ELO_ADJUSTMENT",
+        actor=actor.strip()[:120],
+        payload_json=json.dumps(
+            {
+                "community_player_id": cp.id,
+                "display_name": cp.display_name,
+                "delta": round(float(delta), 1),
+                "reason": clean_reason[:300],
+            }
+        ),
+    )
+    db.add(ev)
+    db.commit()
+    return {
+        "ok": True,
+        "community_player_id": cp.id,
+        "display_name": cp.display_name,
+        "delta": round(float(delta), 1),
+        "reason": clean_reason,
+    }
+
+
+def _compute_mvp_from_stats(player_stats: list[dict]) -> dict | None:
+    if not player_stats:
+        return None
+
+    def _impact(entry: dict) -> tuple[float, int, float]:
+        kills = int(entry.get("kills") or 0)
+        deaths = int(entry.get("deaths") or 0)
+        assists = int(entry.get("assists") or 0)
+        adr = float(entry.get("adr") or 0.0)
+        clutches = int(entry.get("clutch_wins") or 0)
+        multi = int(entry.get("multi_kills") or 0)
+        score = round(kills * 1.0 + assists * 0.45 + adr * 0.08 - deaths * 0.45 + clutches * 1.2 + multi * 0.35, 2)
+        return (score, kills, adr)
+
+    best = max(player_stats, key=_impact)
+    score, _, _ = _impact(best)
+    return {
+        "community_player_id": best.get("community_player_id"),
+        "display_name": best.get("display_name"),
+        "team": best.get("team"),
+        "kills": best.get("kills"),
+        "deaths": best.get("deaths"),
+        "assists": best.get("assists"),
+        "adr": best.get("adr"),
+        "impact_score": score,
+        "rationale": (
+            f"{best.get('kills', 0)}-{best.get('deaths', 0)}-{best.get('assists', 0)}"
+            + (f" • {float(best['adr']):.1f} ADR" if best.get("adr") is not None else "")
+            + f" (impact {score:.1f})"
+        ),
+    }
+
+
+def record_match_player_stats(
+    db: Session,
+    community_id: str,
+    room_id: str,
+    entries: list[dict],
+    actor: str = "Host",
+    source: str = "manual_scoreboard",
+) -> dict:
+    res = db.scalar(select(MatchResult).where(MatchResult.room_id == room_id, MatchResult.community_id == community_id))
+    if not res:
+        raise HTTPException(status_code=404, detail="Record a match result before submitting player scoreboard stats.")
+    snap = json.loads(res.lineup_snapshot_json)
+    side_by_id: dict[str, tuple[str, str]] = {}
+    for side_key, side_label in (("team_a", "A"), ("team_b", "B")):
+        for m in snap.get(side_key, []):
+            if isinstance(m, dict) and m.get("id"):
+                side_by_id[m["id"]] = (side_label, m.get("display_name", m["id"]))
+
+    cleaned_entries: list[dict] = []
+    seen_ids: set[str] = set()
+    for item in entries:
+        cid = item.get("community_player_id")
+        if not cid or cid not in side_by_id or cid in seen_ids:
+            raise HTTPException(status_code=422, detail=f"Invalid or duplicate lineup player '{cid}' in scoreboard stats.")
+        seen_ids.add(cid)
+        team_label, disp_name = side_by_id[cid]
+        cleaned_entries.append(
+            {
+                "community_player_id": cid,
+                "display_name": disp_name,
+                "team": team_label,
+                "kills": int(item.get("kills", 0)),
+                "deaths": int(item.get("deaths", 0)),
+                "assists": int(item.get("assists", 0)),
+                "adr": round(float(item["adr"]), 1) if item.get("adr") is not None else None,
+                "hs_pct": round(float(item["hs_pct"]), 1) if item.get("hs_pct") is not None else None,
+                "clutch_wins": int(item.get("clutch_wins") or 0),
+                "multi_kills": int(item.get("multi_kills") or 0),
+            }
+        )
+
+    mvp = _compute_mvp_from_stats(cleaned_entries)
+    db.add(
+        AuditEvent(
+            community_id=community_id,
+            room_id=room_id,
+            event_type="MATCH_PLAYER_STATS",
+            actor=actor.strip()[:120],
+            payload_json=json.dumps(
+                {
+                    "result_id": res.id,
+                    "source": source,
+                    "player_stats": cleaned_entries,
+                    "mvp": mvp,
+                }
+            ),
+        )
+    )
+    db.commit()
+    return {"room_id": room_id, "result_id": res.id, "mvp": mvp, "player_stats": cleaned_entries}
+
+
+def _k_factor_for_matches(matches_played: int) -> float:
+    if matches_played < 5:
+        return 32.0
+    if matches_played < 15:
+        return 24.0
+    return 18.0
+
+
+def _elo_confidence(matches_played: int) -> tuple[float, float, str]:
+    conf = round(min(0.98, matches_played / 12.0), 2)
+    uncertainty = round(max(25.0, 200.0 / (1.0 + matches_played * 0.35)), 1)
+    tier = "PROVISIONAL" if matches_played < 3 else ("CALIBRATING" if matches_played < 8 else "ESTABLISHED")
+    return conf, uncertainty, tier
+
+
 def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: bool = True) -> dict:
     """
-    Aggregates private 5v5 match outcomes into a separate community-internal leaderboard.
+    Aggregates private 5v5 match outcomes into a separate Community Elo leaderboard.
     Never modifies or overwrites external Valve Premier CSR, FACEIT ELO, or Leetify Rating.
     """
-    results = db.scalars(
+    all_results = db.scalars(
         select(MatchResult)
         .where(MatchResult.community_id == community_id)
         .order_by(MatchResult.played_at.asc(), MatchResult.created_at.asc())
     ).all()
+    results = [r for r in all_results if r.validation_status != "VOIDED"]
+
+    audit_rows = db.scalars(
+        select(AuditEvent)
+        .where(
+            AuditEvent.community_id == community_id,
+            AuditEvent.event_type.in_(("COMMUNITY_ELO_ADJUSTMENT", "MATCH_PLAYER_STATS")),
+        )
+        .order_by(AuditEvent.created_at.asc())
+    ).all()
+
+    elo_adjustments: list[tuple[datetime, dict]] = []
+    stats_by_room_id: dict[str, dict] = {}
+    for ev in audit_rows:
+        try:
+            payload = json.loads(ev.payload_json)
+        except json.JSONDecodeError:
+            continue
+        if ev.event_type == "COMMUNITY_ELO_ADJUSTMENT":
+            ts = ev.created_at if ev.created_at.tzinfo is not None else ev.created_at.replace(tzinfo=timezone.utc)
+            elo_adjustments.append((ts, payload))
+        elif ev.event_type == "MATCH_PLAYER_STATS" and ev.room_id:
+            stats_by_room_id[ev.room_id] = payload
 
     cps = db.scalars(
         select(CommunityPlayer)
@@ -235,39 +455,104 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
                 "rounds_won": 0,
                 "rounds_lost": 0,
                 "community_internal_rating": 1000.0,
+                "peak_elo": 1000.0,
+                "last_elo_delta": 0.0,
+                "mvp_count": 0,
                 "streak": 0,
                 "last_map": None,
                 "last_played_at": None,
             }
         return stats[pid]
 
+    adj_idx = 0
+
+    def _apply_adjustments_until(cutoff: datetime) -> None:
+        nonlocal adj_idx
+        while adj_idx < len(elo_adjustments) and elo_adjustments[adj_idx][0] <= cutoff:
+            _, pld = elo_adjustments[adj_idx]
+            pid = pld.get("community_player_id")
+            delta = float(pld.get("delta") or 0.0)
+            if pid:
+                rec = _slot(pid, pld.get("display_name", pid), None)
+                rec["community_internal_rating"] = round(rec["community_internal_rating"] + delta, 1)
+                rec["peak_elo"] = max(rec["peak_elo"], rec["community_internal_rating"])
+                rec["last_elo_delta"] = round(delta, 1)
+            adj_idx += 1
+
     for r in results:
+        r_ts = r.played_at if r.played_at.tzinfo is not None else r.played_at.replace(tzinfo=timezone.utc)
+        _apply_adjustments_until(r_ts)
+
         snap = json.loads(r.lineup_snapshot_json)
         team_a = snap.get("team_a", [])
         team_b = snap.get("team_b", [])
 
-        for side, members, rf, ra in (
-            ("A", team_a, r.team_a_score, r.team_b_score),
-            ("B", team_b, r.team_b_score, r.team_a_score),
+        for m in team_a + team_b:
+            _slot(m["id"], m.get("display_name", m["id"]), m.get("steam_id64"))
+
+        avg_a = (
+            sum(stats[m["id"]]["community_internal_rating"] for m in team_a) / len(team_a)
+            if team_a
+            else 1000.0
+        )
+        avg_b = (
+            sum(stats[m["id"]]["community_internal_rating"] for m in team_b) / len(team_b)
+            if team_b
+            else 1000.0
+        )
+        exp_a = 1.0 / (1.0 + 10.0 ** ((avg_b - avg_a) / 400.0))
+        exp_b = 1.0 - exp_a
+        mov = 1.0 if r.winner_side == "TIE" else min(1.35, 1.0 + abs(r.team_a_score - r.team_b_score) / 26.0)
+
+        match_deltas: dict[str, float] = {}
+        for side, members, rf, ra, exp_side in (
+            ("A", team_a, r.team_a_score, r.team_b_score, exp_a),
+            ("B", team_b, r.team_b_score, r.team_a_score, exp_b),
         ):
+            actual = 0.5 if r.winner_side == "TIE" else (1.0 if r.winner_side == side else 0.0)
             for m in members:
-                rec = _slot(m["id"], m.get("display_name", m["id"]), m.get("steam_id64"))
+                rec = stats[m["id"]]
+                k_val = _k_factor_for_matches(rec["matches"])
+                delta = round(k_val * mov * (actual - exp_side), 1)
                 rec["matches"] += 1
                 rec["rounds_won"] += rf
                 rec["rounds_lost"] += ra
                 rec["last_map"] = r.map_played
                 rec["last_played_at"] = r.played_at.isoformat()
+                rec["community_internal_rating"] = round(rec["community_internal_rating"] + delta, 1)
+                rec["peak_elo"] = max(rec["peak_elo"], rec["community_internal_rating"])
+                rec["last_elo_delta"] = delta
+                match_deltas[m["id"]] = delta
                 if r.winner_side == "TIE":
                     rec["ties"] += 1
                     rec["streak"] = 0
                 elif r.winner_side == side:
                     rec["wins"] += 1
-                    rec["community_internal_rating"] = round(rec["community_internal_rating"] + 18.0, 1)
                     rec["streak"] = rec["streak"] + 1 if rec["streak"] >= 0 else 1
                 else:
                     rec["losses"] += 1
-                    rec["community_internal_rating"] = round(rec["community_internal_rating"] - 18.0, 1)
                     rec["streak"] = rec["streak"] - 1 if rec["streak"] <= 0 else -1
+
+        pstats_bundle = stats_by_room_id.get(r.room_id) or {}
+        mvp = pstats_bundle.get("mvp")
+        if mvp and mvp.get("community_player_id") in stats:
+            stats[mvp["community_player_id"]]["mvp_count"] += 1
+
+        def _redact_team(members: list[dict], deltas: dict[str, float] = match_deltas) -> list[dict]:
+            out = []
+            for m in members:
+                cp = cp_map.get(m.get("id", ""))
+                hide_priv = (not viewer_is_admin) and cp is not None and cp.player.profile_visibility == "PRIVATE"
+                out.append(
+                    {
+                        "id": m.get("id"),
+                        "display_name": m.get("display_name"),
+                        "steam_id64": None if hide_priv else m.get("steam_id64"),
+                        "primary_role": m.get("primary_role"),
+                        "elo_delta": deltas.get(m.get("id", ""), 0.0),
+                    }
+                )
+            return out
 
         recent_matches.append(
             {
@@ -279,15 +564,26 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
                 "team_b_score": r.team_b_score,
                 "winner_side": r.winner_side,
                 "result_source": r.result_source,
+                "validation_status": r.validation_status,
                 "played_at": r.played_at.isoformat(),
+                "team_a": _redact_team(team_a),
+                "team_b": _redact_team(team_b),
+                "mvp": mvp,
+                "player_summaries": pstats_bundle.get("player_stats", []),
             }
         )
+
+    _apply_adjustments_until(datetime.max.replace(tzinfo=timezone.utc))
 
     standings = []
     for rec in stats.values():
         m = rec["matches"]
+        conf, uncertainty, tier = _elo_confidence(m)
         rec["win_pct"] = round((rec["wins"] / m) * 100.0, 1) if m > 0 else 0.0
         rec["round_diff"] = rec["rounds_won"] - rec["rounds_lost"]
+        rec["elo_confidence"] = conf
+        rec["elo_uncertainty"] = uncertainty
+        rec["elo_tier"] = tier
         standings.append(rec)
 
     standings.sort(
@@ -295,7 +591,15 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
     )
     return {
         "total_matches_recorded": len(results),
-        "separation_note": "Community match standings & internal ratings track private 5v5 rooms only and never alter Valve Premier, FACEIT, or Leetify ratings.",
+        "separation_note": "Community Elo & match standings track private 5v5 rooms only and never alter Valve Premier, FACEIT, or Leetify ratings.",
         "standings": standings,
-        "recent_matches": list(reversed(recent_matches[-10:])),
+        "recent_matches": list(reversed(recent_matches[-15:])),
+    }
+
+
+def get_community_matches(db: Session, community_id: str, *, viewer_is_admin: bool = True) -> dict:
+    standings_data = get_community_standings(db, community_id, viewer_is_admin=viewer_is_admin)
+    return {
+        "total_matches_recorded": standings_data["total_matches_recorded"],
+        "matches": standings_data["recent_matches"],
     }

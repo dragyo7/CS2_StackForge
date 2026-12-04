@@ -631,6 +631,12 @@ export interface CommunityStandingsResponse {
     rounds_lost: number;
     round_diff: number;
     community_internal_rating: number;
+    peak_elo?: number;
+    last_elo_delta?: number;
+    elo_confidence?: number;
+    elo_uncertainty?: number;
+    elo_tier?: string;
+    mvp_count?: number;
     streak: number;
     last_map: string | null;
     last_played_at: string | null;
@@ -644,6 +650,70 @@ export interface CommunityStandingsResponse {
     team_b_score: number;
     winner_side: string;
     result_source: string;
+    validation_status?: string;
+    played_at: string;
+    team_a?: { id: string; display_name: string; elo_delta?: number }[];
+    team_b?: { id: string; display_name: string; elo_delta?: number }[];
+    mvp?: {
+      community_player_id: string;
+      display_name: string;
+      rationale: string;
+    } | null;
+  }[];
+}
+
+export interface PlayerMapIntel {
+  map_name: string;
+  matches: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  win_rate: number | null;
+  avg_adr: number | null;
+  avg_kd: number | null;
+  avg_hs_pct: number | null;
+  avg_leetify_rating: number | null;
+  map_delta: number;
+  confidence: number;
+  confidence_tier: string;
+  sample_note: string;
+  sources: string[];
+}
+
+export interface ChemistryPair {
+  player_a_id: string;
+  player_a_name: string;
+  player_b_id: string;
+  player_b_name: string;
+  shared_matches: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  win_rate: number | null;
+  avg_round_diff: number;
+  consistency: number | null;
+  chemistry_score: number | null;
+  confidence: number;
+  confidence_tier: string;
+  insight: string;
+}
+
+export interface PlayerIntelligenceResponse {
+  community_player_id: string;
+  display_name: string;
+  restricted: boolean;
+  map_policy_note: string;
+  maps: PlayerMapIntel[];
+  progression: {
+    source: string;
+    map_name: string | null;
+    outcome: string | null;
+    score_text: string | null;
+    adr: number | null;
+    kd_ratio: number | null;
+    hs_pct: number | null;
+    leetify_rating: number | null;
     played_at: string;
   }[];
+  chemistry: ChemistryPair[];
 }

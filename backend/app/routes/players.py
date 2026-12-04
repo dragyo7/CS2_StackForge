@@ -17,7 +17,7 @@ from app.schemas import (
     RefreshProfileResponse,
     StatSnapshotCreate,
 )
-from app.services import auth_service, community_service, player_service
+from app.services import auth_service, community_service, intelligence_service, player_service
 
 router = APIRouter(prefix="/api/players", tags=["players"])
 
@@ -125,6 +125,21 @@ def get_player_profile(
 ):
     comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
     return player_service.get_player_profile(db, comm.id, player_id, viewer_is_admin=member.is_admin)
+
+
+@router.get("/{player_id}/intelligence")
+def get_player_intelligence(
+    player_id: str,
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
+    map_intel = intelligence_service.compute_player_map_intelligence(
+        db, comm.id, player_id, viewer_is_admin=member.is_admin
+    )
+    chem = intelligence_service.compute_community_chemistry(db, comm.id, player_id_filter=player_id)
+    return {**map_intel, "chemistry": chem["pairs"][:10]}
 
 
 @router.post("/{player_id}/refresh", response_model=RefreshProfileResponse)

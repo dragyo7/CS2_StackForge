@@ -17,6 +17,7 @@ from app.models import CommunityPlayer, SpreadsheetImport, WatchlistEntry
 from app.services import (
     auth_service,
     community_service,
+    demo_service,
     identity_resolver,
     import_service,
     metric_registry,
@@ -738,6 +739,22 @@ def operational_overview(
 ):
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return ops_service.get_operational_overview(db, comm.id)
+
+
+@router.post("/demos/analyze")
+async def analyze_demo(
+    request: Request,
+    file: UploadFile = File(...),
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"demo_upload:{admin.id}"),
+        max_calls=8,
+        window_seconds=300,
+        detail="Too many demo uploads in 5 minutes. Wait briefly before retrying.",
+    )
+    raw = await file.read()
+    return await demo_service.analyze_demo_upload(file.filename or "replay.dem", raw)
 
 
 @router.get("/settings/credentials")

@@ -12,7 +12,7 @@ import {
   Shield,
 } from 'lucide-react';
 import { api, ApiError, safeExternalUrl } from '../api';
-import type { Player, PlayerCompare, PlayerProfile, StatSnapshot } from '../types';
+import type { Player, PlayerCompare, PlayerIntelligenceResponse, PlayerProfile, StatSnapshot } from '../types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerCardTile } from './PlayerCardTile';
 
@@ -60,6 +60,7 @@ export const PlayerStatsView: React.FC<Props> = ({
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [intelligence, setIntelligence] = useState<PlayerIntelligenceResponse | null>(null);
   const [refreshProvider, setRefreshProvider] = useState<string>('all');
   const [refreshResult, setRefreshResult] = useState<{
     text: string;
@@ -98,14 +99,20 @@ export const PlayerStatsView: React.FC<Props> = ({
   useEffect(() => {
     if (!activeId) {
       setProfile(null);
+      setIntelligence(null);
       return;
     }
     let cancelled = false;
     setRefreshResult(null);
-    api
-      .getPlayerProfile(activeId)
-      .then((res) => {
-        if (!cancelled) setProfile(res);
+    Promise.all([
+      api.getPlayerProfile(activeId),
+      api.getPlayerIntelligence(activeId).catch(() => null),
+    ])
+      .then(([profRes, intelRes]) => {
+        if (!cancelled) {
+          setProfile(profRes);
+          setIntelligence(intelRes);
+        }
       })
       .catch((err) => {
         if (!cancelled) onError(err instanceof ApiError ? err.message : 'Failed to load profile.');
@@ -914,6 +921,84 @@ export const PlayerStatsView: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+
+              {/* Map-Specific Intelligence & Teammate Chemistry */}
+              {intelligence && !intelligence.restricted && (
+                <div className="grid-2">
+                  <div className="card">
+                    <div className="card-header">
+                      <h4>Map-Specific Performance ({intelligence.maps.length})</h4>
+                      <span className="badge">Random Maps Preserved</span>
+                    </div>
+                    <p className="small muted" style={{ marginTop: 0 }}>
+                      {intelligence.map_policy_note}
+                    </p>
+                    {intelligence.maps.length === 0 ? (
+                      <p className="muted small" style={{ margin: 0 }}>No per-map matches recorded yet.</p>
+                    ) : (
+                      <div style={{ overflowX: 'auto', maxHeight: '240px' }}>
+                        <table className="standings-table">
+                          <thead>
+                            <tr>
+                              <th>Map</th>
+                              <th>Matches</th>
+                              <th>Win%</th>
+                              <th>ADR</th>
+                              <th>K/D</th>
+                              <th>Confidence</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {intelligence.maps.map((m) => (
+                              <tr key={m.map_name} title={m.sample_note}>
+                                <td className="mono small">{m.map_name}</td>
+                                <td className="mono">{m.matches} ({m.wins}W-{m.losses}L)</td>
+                                <td className="mono">{m.win_rate != null ? `${m.win_rate.toFixed(1)}%` : 'Sample <3'}</td>
+                                <td className="mono">{m.avg_adr != null ? m.avg_adr.toFixed(1) : '—'}</td>
+                                <td className="mono">{m.avg_kd != null ? m.avg_kd.toFixed(2) : '—'}</td>
+                                <td>
+                                  <span className={`badge ${m.confidence_tier === 'HIGH' ? 'badge-ok' : m.confidence_tier === 'INSUFFICIENT' ? '' : 'badge-warn'}`}>
+                                    {m.confidence_tier}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="card">
+                    <div className="card-header">
+                      <h4>Teammate Chemistry ({intelligence.chemistry.length})</h4>
+                      <span className="badge">Min 3 Shared Matches</span>
+                    </div>
+                    {intelligence.chemistry.length === 0 ? (
+                      <p className="muted small" style={{ margin: 0 }}>
+                        No shared community 5v5 history yet. Chemistry requires observed match records.
+                      </p>
+                    ) : (
+                      <div className="stack" style={{ gap: '0.35rem', maxHeight: '240px', overflowY: 'auto' }}>
+                        {intelligence.chemistry.map((c) => {
+                          const partner = c.player_a_id === profile.player.id ? c.player_b_name : c.player_a_name;
+                          return (
+                            <div key={`${c.player_a_id}:${c.player_b_id}`} className="player-row" style={{ padding: '0.45rem 0.6rem' }}>
+                              <div>
+                                <strong className="small">With {partner}</strong>
+                                <div className="small muted">{c.insight}</div>
+                              </div>
+                              <span className={`badge ${c.chemistry_score != null ? 'badge-ok' : ''}`}>
+                                {c.chemistry_score != null ? `Chem ${c.chemistry_score.toFixed(0)}` : c.confidence_tier}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Recent External / Community Match History */}
               <div className="card">

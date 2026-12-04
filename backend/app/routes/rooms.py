@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db, request_db_session
@@ -22,7 +23,7 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
-from app.services import auth_service, community_service, match_result_service, player_service, room_service
+from app.services import auth_service, community_service, intelligence_service, match_result_service, player_service, room_service
 
 router = APIRouter(prefix="/api", tags=["rooms"])
 
@@ -296,6 +297,96 @@ def record_result(
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     match_result_service.record_match_result(db, comm.id, room_id, payload)
     return room_service.get_room(db, comm.id, room_id)
+
+
+class VoidResultRequest(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=300)
+
+
+class MatchPlayerStatInput(BaseModel):
+    community_player_id: str
+    kills: int = Field(..., ge=0, le=100)
+    deaths: int = Field(..., ge=0, le=100)
+    assists: int = Field(default=0, ge=0, le=100)
+    adr: float | None = Field(default=None, ge=0.0, le=300.0)
+    hs_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    clutch_wins: int = Field(default=0, ge=0, le=30)
+    multi_kills: int = Field(default=0, ge=0, le=30)
+
+
+class MatchPlayerStatsSubmit(BaseModel):
+    source: str = Field(default="manual_scoreboard", max_length=40)
+    player_stats: list[MatchPlayerStatInput] = Field(..., min_length=1, max_length=10)
+
+
+class EloAdjustRequest(BaseModel):
+    community_player_id: str
+    delta: float = Field(..., ge=-200.0, le=200.0)
+    reason: str = Field(..., min_length=3, max_length=300)
+
+
+@router.post("/rooms/{room_id}/result/void")
+def void_result(
+    room_id: str,
+    payload: VoidResultRequest,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    return match_result_service.void_match_result(db, comm.id, room_id, payload.reason, actor=admin.username)
+
+
+@router.post("/rooms/{room_id}/player-stats")
+def submit_match_player_stats(
+    room_id: str,
+    payload: MatchPlayerStatsSubmit,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    return match_result_service.record_match_player_stats(
+        db,
+        comm.id,
+        room_id,
+        [item.model_dump() for item in payload.player_stats],
+        actor=admin.username,
+        source=payload.source,
+    )
+
+
+@router.post("/community/elo/adjust")
+def adjust_community_elo(
+    payload: EloAdjustRequest,
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    return match_result_service.record_moderator_elo_adjustment(
+        db, comm.id, payload.community_player_id, payload.delta, payload.reason, actor=admin.username
+    )
+
+
+@router.get("/community/chemistry")
+def community_chemistry(
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
+    return intelligence_service.compute_community_chemistry(db, comm.id)
+
+
+@router.get("/community/matches")
+def community_matches(
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
+    return match_result_service.get_community_matches(db, comm.id, viewer_is_admin=member.is_admin)
 
 
 @router.get("/standings/community")

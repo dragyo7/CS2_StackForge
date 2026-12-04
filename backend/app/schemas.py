@@ -464,6 +464,8 @@ class MatchResultCreate(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
     recorded_by: str = Field(default="Host", min_length=1, max_length=100)
     played_at: datetime | None = None
+    allow_moderator_correction: bool = False
+    correction_reason: str | None = Field(default=None, max_length=300)
 
 
 class MatchResultOut(BaseModel):

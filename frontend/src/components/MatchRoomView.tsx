@@ -105,6 +105,7 @@ export const MatchRoomView: React.FC<Props> = ({
   const [resScoreB, setResScoreB] = useState(String(room.result?.team_b_score ?? 9));
   const [resExternalUrl, setResExternalUrl] = useState(room.result?.external_match_url || '');
   const [resNotes, setResNotes] = useState(room.result?.notes || '');
+  const [resCorrectionReason, setResCorrectionReason] = useState('');
 
   const activeProposal: Proposal | null = room.proposals[0] || null;
   const isFinalized = ['FINALIZED', 'PLAYED', 'RESULT_RECORDED', 'ANALYZED'].includes(room.status);
@@ -543,6 +544,12 @@ export const MatchRoomView: React.FC<Props> = ({
         team_b_score: bNum,
         external_match_url: resExternalUrl.trim() || null,
         notes: resNotes.trim() || null,
+        ...(room.result
+          ? {
+              allow_moderator_correction: true,
+              correction_reason: resCorrectionReason.trim() || 'Moderator score revision',
+            }
+          : {}),
       });
       onRoomUpdated(updated);
     } catch (err) {
@@ -1276,6 +1283,19 @@ export const MatchRoomView: React.FC<Props> = ({
                       onChange={(e) => setResNotes(e.target.value)}
                     />
                   </div>
+                  {room.result && (
+                    <div>
+                      <label htmlFor="room-res-corr" className="field-label">Moderator Correction Reason</label>
+                      <input
+                        id="room-res-corr"
+                        className="input"
+                        required
+                        placeholder="Why is this confirmed result being revised?"
+                        value={resCorrectionReason}
+                        onChange={(e) => setResCorrectionReason(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <span className="small muted">

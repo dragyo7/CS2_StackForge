@@ -13,7 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api, ApiError, getActiveCommunityId, setActiveCommunityId } from '../api';
-import type { AuthState, AvailabilityStatus, CommunityStandingsResponse, Player } from '../types';
+import type { AuthState, AvailabilityStatus, ChemistryPair, CommunityStandingsResponse, Player } from '../types';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface Props {
@@ -45,9 +45,20 @@ export const CommunityHubView: React.FC<Props> = ({
   const [communities, setCommunities] = useState<any[]>([]);
   const [overview, setOverview] = useState<any | null>(null);
   const [standings, setStandings] = useState<CommunityStandingsResponse | null>(null);
+  const [chemistry, setChemistry] = useState<{ total_matches_analyzed: number; minimum_sample_threshold: number; pairs: ChemistryPair[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+
+  // Moderator Elo adjustment & voiding
+  const [eloPlayerId, setEloPlayerId] = useState('');
+  const [eloDelta, setEloDelta] = useState('15');
+  const [eloReason, setEloReason] = useState('');
+  const [voidRoomId, setVoidRoomId] = useState<string | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+
+  // Demo parser upload
+  const [demoResult, setDemoResult] = useState<Awaited<ReturnType<typeof api.analyzeDemo>> | null>(null);
 
   // Create community form
   const [newCommName, setNewCommName] = useState('');
@@ -66,14 +77,16 @@ export const CommunityHubView: React.FC<Props> = ({
 
   const loadHub = async () => {
     try {
-      const [commsRes, ovRes, stRes] = await Promise.all([
+      const [commsRes, ovRes, stRes, chemRes] = await Promise.all([
         api.listCommunities(),
         api.communityOverview(),
         api.communityStandings(),
+        api.communityChemistry().catch(() => null),
       ]);
       setCommunities(commsRes.communities || []);
       setOverview(ovRes);
       setStandings(stRes);
+      setChemistry(chemRes);
     } catch (err) {
       onError(err instanceof ApiError ? err.message : 'Failed to load community hub.');
     } finally {
@@ -208,6 +221,55 @@ export const CommunityHubView: React.FC<Props> = ({
     }
   };
 
+  const handleAdjustElo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eloPlayerId || !eloReason.trim()) return;
+    setBusyKey('adjust-elo');
+    try {
+      await api.adjustCommunityElo(eloPlayerId, Number(eloDelta) || 0, eloReason.trim());
+      setEloReason('');
+      await loadHub();
+      setBanner('Recorded moderator Community Elo adjustment in audit trail.');
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : 'Failed to adjust Community Elo.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleVoidResult = async (roomId: string) => {
+    if (!voidReason.trim()) return;
+    setBusyKey(`void:${roomId}`);
+    try {
+      await api.voidRoomResult(roomId, voidReason.trim());
+      setVoidRoomId(null);
+      setVoidReason('');
+      await loadHub();
+      setBanner('Voided match result and recalculated Community Elo standings.');
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : 'Failed to void match result.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDemoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusyKey('demo-upload');
+    setDemoResult(null);
+    try {
+      const res = await api.analyzeDemo(file);
+      setDemoResult(res);
+      setBanner(`Demo validated (${res.validation.header}, ${res.status}).`);
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : 'Failed to analyze demo file.');
+    } finally {
+      setBusyKey(null);
+      e.target.value = '';
+    }
+  };
+
   if (loading) {
     return (
       <div className="card" style={{ padding: '2rem', textAlign: 'center' }}>
@@ -324,7 +386,8 @@ export const CommunityHubView: React.FC<Props> = ({
                     <th>W-L-T</th>
                     <th>Win%</th>
                     <th>RD</th>
-                    <th>Rating</th>
+                    <th>MVP</th>
+                    <th>Elo (Conf)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -334,11 +397,23 @@ export const CommunityHubView: React.FC<Props> = ({
                         <button type="button" className="link-btn" onClick={() => onOpenProfile(row.community_player_id)}>
                           {row.display_name}
                         </button>
+                        {row.elo_tier && (
+                          <div className="small muted">{row.elo_tier}</div>
+                        )}
                       </td>
                       <td className="mono">{row.wins}-{row.losses}-{row.ties}</td>
                       <td className="mono">{row.win_pct.toFixed(0)}%</td>
                       <td className="mono">{row.round_diff >= 0 ? `+${row.round_diff}` : row.round_diff}</td>
-                      <td className="mono">{row.community_internal_rating.toFixed(0)}</td>
+                      <td className="mono">{row.mvp_count ?? 0}</td>
+                      <td className="mono">
+                        {row.community_internal_rating.toFixed(0)}
+                        {typeof row.last_elo_delta === 'number' && row.last_elo_delta !== 0 && (
+                          <span className="small muted"> ({row.last_elo_delta > 0 ? `+${row.last_elo_delta.toFixed(0)}` : row.last_elo_delta.toFixed(0)})</span>
+                        )}
+                        {typeof row.elo_confidence === 'number' && (
+                          <div className="small muted">{(row.elo_confidence * 100).toFixed(0)}% conf</div>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -357,28 +432,110 @@ export const CommunityHubView: React.FC<Props> = ({
               Completed private matches will appear here with random map played and final score.
             </p>
           ) : (
-            <div className="stack" style={{ gap: '0.45rem', maxHeight: '300px', overflowY: 'auto' }}>
+            <div className="stack" style={{ gap: '0.55rem', maxHeight: '340px', overflowY: 'auto' }}>
               {standings.recent_matches.map((m) => (
-                <div key={m.id} className="player-row" style={{ padding: '0.5rem 0.65rem' }}>
-                  <div>
-                    <div className="row" style={{ gap: '0.4rem' }}>
-                      <strong className="mono small">{m.map_played}</strong>
-                      <span className={`badge ${m.winner_side === 'A' ? 'badge-a' : m.winner_side === 'B' ? 'badge-warn' : ''}`}>
-                        {m.winner_side === 'TIE' ? 'TIE' : `Team ${m.winner_side} Win`}
-                      </span>
+                <div key={m.id} className="player-row" style={{ padding: '0.55rem 0.65rem', flexDirection: 'column', alignItems: 'stretch', gap: '0.35rem' }}>
+                  <div className="row-between">
+                    <div>
+                      <div className="row" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <strong className="mono small">{m.map_played}</strong>
+                        <span className={`badge ${m.winner_side === 'A' ? 'badge-a' : m.winner_side === 'B' ? 'badge-warn' : ''}`}>
+                          {m.winner_side === 'TIE' ? 'TIE' : `Team ${m.winner_side} Win`}
+                        </span>
+                        {m.mvp && (
+                          <span className="badge" title={m.mvp.rationale}>
+                            MVP: {m.mvp.display_name}
+                          </span>
+                        )}
+                        {m.validation_status && m.validation_status !== 'RECORDED' && (
+                          <span className="badge">{m.validation_status}</span>
+                        )}
+                      </div>
+                      <div className="small muted">
+                        {new Date(m.played_at).toLocaleString()} • {m.result_source}
+                      </div>
                     </div>
-                    <div className="small muted">
-                      {new Date(m.played_at).toLocaleString()} • {m.result_source}
+                    <div className="row" style={{ gap: '0.45rem' }}>
+                      <strong className="mono">
+                        {m.team_a_score} : {m.team_b_score}
+                      </strong>
+                      {canAdmin && m.validation_status !== 'VOIDED' && (
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          onClick={() => {
+                            setVoidRoomId(voidRoomId === m.room_id ? null : m.room_id);
+                            setVoidReason('');
+                          }}
+                        >
+                          Void
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <strong className="mono">
-                    {m.team_a_score} : {m.team_b_score}
-                  </strong>
+                  {(m.team_a?.length || m.team_b?.length) ? (
+                    <div className="small muted" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.35rem' }}>
+                      <span>A: {(m.team_a || []).map((p) => p.display_name).join(', ')}</span>
+                      <span>B: {(m.team_b || []).map((p) => p.display_name).join(', ')}</span>
+                    </div>
+                  ) : null}
+                  {canAdmin && voidRoomId === m.room_id && (
+                    <div className="row" style={{ gap: '0.35rem', marginTop: '0.2rem' }}>
+                      <input
+                        className="input"
+                        aria-label={`Void reason for match ${m.map_played}`}
+                        placeholder="Moderator reason for voiding result..."
+                        value={voidReason}
+                        onChange={(e) => setVoidReason(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-danger"
+                        disabled={busyKey === `void:${m.room_id}` || voidReason.trim().length < 3}
+                        onClick={() => handleVoidResult(m.room_id)}
+                      >
+                        Confirm Void
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
         </div>
+      </div>
+
+      {/* Community Teammate Chemistry */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h3>Teammate Chemistry &amp; Shared History</h3>
+            <p className="small muted" style={{ margin: '0.2rem 0 0' }}>
+              Observed from historical same-team community matches ({chemistry?.total_matches_analyzed || 0} matches analyzed; reliable pairs require &ge; {chemistry?.minimum_sample_threshold ?? 3} shared matches).
+            </p>
+          </div>
+          <span className="badge mono">{chemistry?.pairs?.length || 0} pairs</span>
+        </div>
+        {!chemistry || chemistry.pairs.length === 0 ? (
+          <p className="muted small" style={{ margin: 0 }}>
+            Not enough shared community match history yet to evaluate duo chemistry reliably.
+          </p>
+        ) : (
+          <div className="grid-2" style={{ gap: '0.5rem' }}>
+            {chemistry.pairs.slice(0, 8).map((pair) => (
+              <div key={`${pair.player_a_id}:${pair.player_b_id}`} className="player-row" style={{ padding: '0.55rem 0.7rem', alignItems: 'flex-start' }}>
+                <div>
+                  <strong className="small">{pair.player_a_name} + {pair.player_b_name}</strong>
+                  <div className="small muted">{pair.insight}</div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <span className="badge mono">{pair.wins}-{pair.losses}-{pair.ties}</span>
+                  <div className="small muted">{pair.confidence_tier}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Player Availability Board & Self Steam Link */}
@@ -639,6 +796,89 @@ export const CommunityHubView: React.FC<Props> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {canAdmin && (
+        <div className="grid-2">
+          <div className="card">
+            <h3 style={{ marginBottom: '0.35rem' }}>Moderator Community Elo Adjustment</h3>
+            <p className="small muted" style={{ marginTop: 0 }}>
+              Bounded adjustment (&plusmn;250) logged to the community audit trail. External FACEIT/Premier ratings remain untouched.
+            </p>
+            <form onSubmit={handleAdjustElo} className="stack" style={{ gap: '0.45rem' }}>
+              <div className="row" style={{ gap: '0.4rem' }}>
+                <select
+                  className="select"
+                  aria-label="Player for Elo adjustment"
+                  value={eloPlayerId}
+                  onChange={(e) => setEloPlayerId(e.target.value)}
+                >
+                  <option value="">Select player...</option>
+                  {players.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.display_name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="input mono"
+                  type="number"
+                  min={-250}
+                  max={250}
+                  aria-label="Elo delta"
+                  style={{ width: '95px' }}
+                  value={eloDelta}
+                  onChange={(e) => setEloDelta(e.target.value)}
+                />
+              </div>
+              <div className="row" style={{ gap: '0.4rem' }}>
+                <input
+                  className="input"
+                  aria-label="Reason for Elo adjustment"
+                  placeholder="Audit reason (min 3 chars)..."
+                  value={eloReason}
+                  onChange={(e) => setEloReason(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={busyKey === 'adjust-elo' || !eloPlayerId || eloReason.trim().length < 3}
+                >
+                  Apply Delta
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginBottom: '0.35rem' }}>CS2 Demo Validation &amp; Parser</h3>
+            <p className="small muted" style={{ marginTop: 0 }}>
+              Validate `.dem` / `.dem.bz2` uploads safely inside bounded workers without fabricating statistics.
+            </p>
+            <label className="btn btn-sm" style={{ display: 'inline-flex', cursor: 'pointer' }}>
+              {busyKey === 'demo-upload' ? 'Validating demo...' : 'Upload .dem / .dem.bz2'}
+              <input
+                type="file"
+                accept=".dem,.bz2,.dem.bz2"
+                style={{ display: 'none' }}
+                disabled={busyKey === 'demo-upload'}
+                onChange={handleDemoUpload}
+              />
+            </label>
+            {demoResult && (
+              <div className="stack" style={{ gap: '0.25rem', marginTop: '0.65rem' }}>
+                <div className="small">
+                  <strong>Status:</strong> <span className="badge mono">{demoResult.status}</span>{' '}
+                  <strong>Header:</strong> <span className="mono">{demoResult.validation.header}</span>
+                </div>
+                <div className="small muted mono">
+                  {demoResult.validation.filename} • {(demoResult.validation.decompressed_bytes / 1024).toFixed(1)} KB • sha256:{demoResult.validation.sha256.slice(0, 12)}...
+                </div>
+                {demoResult.message && <p className="small muted" style={{ margin: 0 }}>{demoResult.message}</p>}
+              </div>
+            )}
           </div>
         </div>
       )}

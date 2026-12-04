@@ -10,6 +10,7 @@ import type {
   OpsOverview,
   Player,
   PlayerCompare,
+  PlayerIntelligenceResponse,
   PlayerProfile,
   RefreshProfileResponse,
   ResolveIdentityResponse,
@@ -203,6 +204,9 @@ export const api = {
 
   getPlayerProfile: (playerId: string) =>
     request<PlayerProfile>(`/players/${playerId}/profile`),
+
+  getPlayerIntelligence: (playerId: string) =>
+    request<PlayerIntelligenceResponse>(`/players/${playerId}/intelligence`),
 
   refreshPlayerProfile: (playerId: string, force = false, provider?: string) =>
     request<RefreshProfileResponse>(
@@ -553,12 +557,36 @@ export const api = {
       external_match_url?: string | null;
       demo_reference?: string | null;
       notes?: string | null;
+      allow_moderator_correction?: boolean;
+      correction_reason?: string | null;
     },
   ) =>
     request<MatchRoom>(`/rooms/${roomId}/result`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  voidRoomResult: (roomId: string, reason: string) =>
+    request<any>(`/rooms/${roomId}/result/void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  submitMatchPlayerStats: (roomId: string, playerStats: any[], source = 'manual_scoreboard') =>
+    request<any>(`/rooms/${roomId}/player-stats`, {
+      method: 'POST',
+      body: JSON.stringify({ source, player_stats: playerStats }),
+    }),
+  adjustCommunityElo: (communityPlayerId: string, delta: number, reason: string) =>
+    request<any>('/community/elo/adjust', {
+      method: 'POST',
+      body: JSON.stringify({ community_player_id: communityPlayerId, delta, reason }),
+    }),
+  communityChemistry: () => request<{ total_matches_analyzed: number; minimum_sample_threshold: number; pairs: any[] }>('/community/chemistry'),
+  communityMatches: () => request<{ total_matches_recorded: number; matches: any[] }>('/community/matches'),
+  analyzeDemo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<any>('/demos/analyze', { method: 'POST', body: fd });
+  },
   communityStandings: () => request<CommunityStandingsResponse>('/standings/community'),
 
   // Operational Health, Canonical Metrics & Optional Secret Vault
