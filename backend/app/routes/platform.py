@@ -431,7 +431,7 @@ class WatchlistAddRequest(BaseModel):
 
 class WatchlistReviewRequest(BaseModel):
     status: str = Field(..., pattern="^(WATCHING|REVIEWED|DISMISSED)$")
-    review_note: str | None = None
+    review_note: str | None = Field(default=None, max_length=1000)
     reviewed_by: str = "Host"
 
 

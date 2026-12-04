@@ -176,16 +176,24 @@ def _to_proposal_out(
     )
 
 
-def _to_finalized_out(fin: FinalizedLineup, prop: TeamGeneration) -> FinalizedLineupOut:
+def _to_finalized_out(
+    fin: FinalizedLineup,
+    prop: TeamGeneration,
+    hydrated_by_cp_id: dict[str, Any] | None = None,
+    *,
+    viewer_is_admin: bool = True,
+) -> FinalizedLineupOut:
     snap = json.loads(fin.lineup_snapshot_json)
+    team_a = _redact_input_snapshot(snap["team_a"], hydrated_by_cp_id or {}, viewer_is_admin)
+    team_b = _redact_input_snapshot(snap["team_b"], hydrated_by_cp_id or {}, viewer_is_admin)
     return FinalizedLineupOut(
         id=fin.id,
         room_id=fin.room_id,
         generation_id=fin.generation_id,
         proposal_number=prop.proposal_number,
         share_slug=fin.share_slug,
-        team_a=snap["team_a"],
-        team_b=snap["team_b"],
+        team_a=team_a,
+        team_b=team_b,
         team_a_strength=snap["team_a_strength"],
         team_b_strength=snap["team_b_strength"],
         strength_diff=snap["strength_diff"],
@@ -231,7 +239,7 @@ def _assemble_room_out(
     if fin:
         prop = next((p for p in room.proposals if p.id == fin.generation_id), None)
         if prop:
-            fin_out = _to_finalized_out(fin, prop)
+            fin_out = _to_finalized_out(fin, prop, hydrated_by_cp_id, viewer_is_admin=viewer_is_admin)
 
     from app.services.match_result_service import to_match_result_out
 
@@ -1093,8 +1101,25 @@ def get_shared_lineup(db: Session, share_slug: str) -> dict:
     prop = db.scalar(select(TeamGeneration).where(TeamGeneration.id == fin.generation_id))
     if not room or not prop:
         raise HTTPException(status_code=404, detail="Lineup context not found.")
+    snap = json.loads(fin.lineup_snapshot_json)
+    cp_ids = [
+        item["id"]
+        for side in ("team_a", "team_b")
+        for item in snap.get(side, [])
+        if isinstance(item, dict) and item.get("id")
+    ]
+    hydrated_by_cp_id: dict[str, Any] = {}
+    if cp_ids:
+        cps = db.scalars(
+            select(CommunityPlayer)
+            .options(joinedload(CommunityPlayer.player))
+            .where(CommunityPlayer.community_id == room.community_id, CommunityPlayer.id.in_(cp_ids))
+        ).all()
+        hydrated_by_cp_id = {
+            p.id: p for p in to_players_out_batch(db, room.community_id, cps, viewer_is_admin=False)
+        }
     return {
         "room_title": room.title,
         "room_status": room.status,
-        "lineup": _to_finalized_out(fin, prop),
+        "lineup": _to_finalized_out(fin, prop, hydrated_by_cp_id, viewer_is_admin=False),
     }

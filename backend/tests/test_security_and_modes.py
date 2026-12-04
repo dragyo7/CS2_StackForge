@@ -555,6 +555,25 @@ def test_a1_login_event_loop_safety_xss_visibility_secrets_and_proxy(hosted_clie
     fb_roster_p0 = next(x["player"] for x in fb_body["roster"] if x["player"]["id"] == p0_id)
     assert fb_roster_p0["trust_summary"] is None or fb_roster_p0["trust_summary"]["watchlist_reason"] is None
 
+    # Finalized lineup & public share link also redact PRIVATE steam_id64 and HOST_ONLY stats
+    fin_res = client.post(
+        f"/api/rooms/{rm['id']}/finalize",
+        json={"generation_id": prop_id, "finalized_by": "Owner"},
+        headers=owner_hdr,
+    )
+    assert fin_res.status_code == 200
+    mem_room_fin = client.get(f"/api/rooms/{rm['id']}", headers=member_hdr).json()
+    fin_players = mem_room_fin["finalized_lineup"]["team_a"] + mem_room_fin["finalized_lineup"]["team_b"]
+    fin_p1 = next(x for x in fin_players if x["id"] == p1_id)
+    assert fin_p1["steam_id64"] is None
+    assert fin_p1["normalized_strength"] is None
+    pub_fin = client.get(f"/api/lineups/{mem_room_fin['share_slug']}")
+    assert pub_fin.status_code == 200
+    pub_players = pub_fin.json()["lineup"]["team_a"] + pub_fin.json()["lineup"]["team_b"]
+    pub_p1 = next(x for x in pub_players if x["id"] == p1_id)
+    assert pub_p1["steam_id64"] is None
+    assert pub_p1["normalized_strength"] is None
+
     # OWNER retains full visibility
     own_p0_prof = client.get(f"/api/players/{p0_id}/profile", headers=owner_hdr).json()
     assert own_p0_prof["player"]["trust_summary"]["watchlist_reason"] == "Legacy bad link"

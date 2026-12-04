@@ -203,3 +203,33 @@ def test_import_gsheet_url_host_validation():
     )
     assert sheet_id == "abc-123_XYZ"
     assert export_url == "https://docs.google.com/spreadsheets/d/abc-123_XYZ/export?format=csv&gid=42"
+
+
+@pytest.mark.anyio
+async def test_import_gsheet_rejects_unexpected_redirect_and_oversize_stream():
+    import httpx
+
+    def _redirect_evil(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://169.254.169.254/latest/meta-data"}, request=request)
+
+    with pytest.raises(HTTPException) as exc_redir:
+        await import_service.fetch_google_sheet_csv(
+            "https://docs.google.com/spreadsheets/d/abc123/edit",
+            transport=httpx.MockTransport(_redirect_evil),
+        )
+    assert exc_redir.value.status_code == 422
+
+    def _oversize_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/csv"},
+            content=b"a" * (import_service.MAX_IMPORT_BYTES + 64),
+            request=request,
+        )
+
+    with pytest.raises(HTTPException) as exc_size:
+        await import_service.fetch_google_sheet_csv(
+            "https://docs.google.com/spreadsheets/d/abc123/edit",
+            transport=httpx.MockTransport(_oversize_handler),
+        )
+    assert exc_size.value.status_code == 413

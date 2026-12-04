@@ -7,7 +7,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -57,31 +57,68 @@ def build_gsheet_csv_export_url(sheet_url: str) -> tuple[str, str]:
     return export_url, sheet_id
 
 
-async def fetch_google_sheet_csv(sheet_url: str, timeout: float = 10.0) -> tuple[str, str]:
+def _is_allowed_gsheet_host(host: str | None) -> bool:
+    h = (host or "").lower()
+    return h == "docs.google.com" or h.endswith(".googleusercontent.com")
+
+
+async def fetch_google_sheet_csv(
+    sheet_url: str,
+    timeout: float = 10.0,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[str, str]:
     export_url, _ = build_gsheet_csv_export_url(sheet_url)
+    current_url = export_url
+    client_kwargs: dict[str, Any] = {"timeout": timeout, "follow_redirects": False}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    status_code = 500
+    content_type = ""
+    raw_chunks = bytearray()
+
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            resp = await client.get(export_url)
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            for _hop in range(6):
+                async with client.stream("GET", current_url) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        if not location:
+                            raise HTTPException(status_code=422, detail="Google Sheet returned an invalid redirect.")
+                        next_url = urljoin(current_url, location)
+                        parsed_next = urlparse(next_url)
+                        if parsed_next.scheme.lower() != "https" or not _is_allowed_gsheet_host(parsed_next.hostname):
+                            raise HTTPException(status_code=422, detail="Google Sheet redirected to an unexpected host.")
+                        current_url = next_url
+                        continue
+
+                    status_code = resp.status_code
+                    content_type = (resp.headers.get("content-type") or "").lower()
+                    raw_chunks.clear()
+                    async for chunk in resp.aiter_bytes():
+                        raw_chunks.extend(chunk)
+                        if len(raw_chunks) > MAX_IMPORT_BYTES:
+                            raise HTTPException(status_code=413, detail="Google Sheet export exceeds the 5 MB limit.")
+                    break
+            else:
+                raise HTTPException(status_code=422, detail="Google Sheet exceeded maximum redirect hops.")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not fetch Google Sheet: {exc}") from exc
 
-    final_host = (resp.url.host or "").lower()
-    if not (final_host == "docs.google.com" or final_host.endswith(".googleusercontent.com")):
-        raise HTTPException(status_code=422, detail="Google Sheet redirected to an unexpected host.")
-    if len(resp.content) > MAX_IMPORT_BYTES:
-        raise HTTPException(status_code=413, detail="Google Sheet export exceeds the 5 MB limit.")
-
-    if resp.status_code in (401, 403):
+    if status_code in (401, 403):
         raise HTTPException(
             status_code=403,
             detail="Google Sheet is private/requires sign-in. Share as 'Anyone with the link can view' or upload an exported CSV/XLSX.",
         )
-    if resp.status_code != 200 or "text/html" in (resp.headers.get("content-type") or "").lower():
+    if status_code != 200 or "text/html" in content_type:
         raise HTTPException(
             status_code=403,
             detail="Google Sheet returned HTML/login page instead of CSV. Ensure link access is enabled or upload CSV/XLSX.",
         )
-    return resp.text, export_url
+    return raw_chunks.decode("utf-8-sig", errors="replace"), export_url
 
 
 def parse_csv_bytes(raw_bytes: bytes) -> tuple[list[str], list[dict[str, str]]]:

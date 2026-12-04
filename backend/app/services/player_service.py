@@ -390,44 +390,6 @@ def _build_trust_summary(
     )
 
 
-def _trust_summary_for_player(db: Session, community_id: str, player_id: str) -> TrustSummaryOut | None:
-    watch = (
-        db.scalar(
-            select(WatchlistEntry)
-            .where(
-                WatchlistEntry.community_id == community_id,
-                WatchlistEntry.player_id == player_id,
-                WatchlistEntry.status == "WATCHING",
-            )
-            .order_by(WatchlistEntry.updated_at.desc())
-            .limit(1)
-        )
-        or db.scalar(
-            select(WatchlistEntry)
-            .where(WatchlistEntry.community_id == community_id, WatchlistEntry.player_id == player_id)
-            .order_by(WatchlistEntry.updated_at.desc())
-            .limit(1)
-        )
-    )
-    cw_sig = db.scalar(
-        select(TrustSignal)
-        .where(
-            TrustSignal.community_id == community_id,
-            TrustSignal.player_id == player_id,
-            TrustSignal.provider == "cswatch",
-        )
-        .order_by(TrustSignal.observed_at.desc())
-        .limit(1)
-    )
-    cw_snap = None if cw_sig else db.scalar(
-        select(ProviderSnapshot)
-        .where(ProviderSnapshot.player_id == player_id, ProviderSnapshot.provider == "cswatch")
-        .order_by(ProviderSnapshot.fetched_at.desc())
-        .limit(1)
-    )
-    return _build_trust_summary(watch, cw_sig, cw_snap)
-
-
 def _build_card_for_cp(
     cp: CommunityPlayer,
     norm_strength: float,
@@ -2096,12 +2058,17 @@ async def bulk_import_players(
                 )
                 if created_cp:
                     seen_steam_ids[resolved_sid] = (created_cp.id, created_cp.display_name)
+                    updated_identity = False
                     if parsed.vanity_name:
                         created_cp.player.vanity_name = parsed.vanity_name
                         seen_vanities[parsed.vanity_name.lower()] = (created_cp.id, created_cp.display_name)
+                        updated_identity = True
                     if identity_status == "STEAM_RESOLVED":
                         created_cp.player.identity_status = "STEAM_RESOLVED"
-                    s.commit()
+                        updated_identity = True
+                    if updated_identity:
+                        s.commit()
+                        created = to_player_out(s, created_cp)
             created_count += 1
             entries.append(
                 BulkImportEntryResult(
