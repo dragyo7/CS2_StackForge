@@ -9,7 +9,7 @@ from app.config import get_database_url
 from app.models import CommunityPlayer, MatchResult, MatchRoom, ProviderSnapshot
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider
-from app.services import player_service, scheduler, secrets_service
+from app.services import player_service, scheduler, secrets_service, telemetry_service
 from app.services.refresh_coordinator import AUTO_STALE_SECONDS, normalize_v2_status
 
 
@@ -187,7 +187,8 @@ def get_operational_overview(db: Session, community_id: str) -> dict:
         "providers": provider_stats,
         "credentials": secrets_service.list_credentials_status(),
         "demo_queue": {
-            "status": "design_ready_not_enabled",
+            "status": "validation_ready_parser_optional",
             "pending_jobs": 0,
         },
+        "telemetry": telemetry_service.get_telemetry_snapshot(),
     }

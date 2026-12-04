@@ -225,6 +225,17 @@ export const OpsAndSettingsView: React.FC<Props> = ({
             </strong>
             <span className="small muted">Demo queue: {ops.demo_queue.pending_jobs} pending ({ops.demo_queue.status})</span>
           </div>
+          {ops.telemetry && (
+            <div className="cs2-kpi">
+              <span className="small muted">HTTP Latency &amp; Safety</span>
+              <strong className="mono">
+                p50 {ops.telemetry.latency_ms.p50.toFixed(1)}ms • p95 {ops.telemetry.latency_ms.p95.toFixed(1)}ms
+              </strong>
+              <span className="small muted">
+                {ops.telemetry.total_requests} reqs • {ops.telemetry.auth_failures} auth fail • {ops.telemetry.rate_limited_hits} 429 • {ops.telemetry.server_errors} 5xx • {ops.telemetry.matchmaking_generations} gens
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import os
 from functools import lru_cache
+import logging
+import os
 from pathlib import Path
 
 from pydantic import BaseModel
+
+_config_logger = logging.getLogger("stackforge.config")
 
 
 def _load_dotenv() -> None:
@@ -60,7 +63,7 @@ def get_database_url() -> str:
     return normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///./stackforge.db"))
 
 
-def validate_runtime_configuration(database_url: str | None = None) -> None:
+def validate_runtime_configuration(database_url: str | None = None) -> list[str]:
     mode = resolve_runtime_mode()
     db_url = normalize_database_url(database_url or get_database_url())
     if mode == "HOSTED_FREE" and db_url.startswith("sqlite") and os.getenv("STACKFORGE_ALLOW_EPHEMERAL_SQLITE") != "1":
@@ -68,6 +71,20 @@ def validate_runtime_configuration(database_url: str | None = None) -> None:
             "HOSTED_FREE runtime mode requires persistent external PostgreSQL DATABASE_URL (e.g., Neon); "
             "ephemeral container SQLite is blocked."
         )
+    warnings: list[str] = []
+    vault_key = (os.getenv("STACKFORGE_VAULT_KEY") or "").strip()
+    if mode == "HOSTED_FREE" and not vault_key:
+        msg = "STACKFORGE_VAULT_KEY is unset in HOSTED_FREE mode; UI credential persistence is limited to env vars."
+        if os.getenv("STACKFORGE_STRICT_ENV") == "1":
+            raise RuntimeError(msg)
+        warnings.append(msg)
+    cors_raw = os.getenv("CORS_ORIGINS", "")
+    if "*" in [c.strip() for c in cors_raw.split(",") if c.strip()]:
+        msg = "CORS_ORIGINS contains wildcard '*' which is discouraged alongside authenticated cookies."
+        warnings.append(msg)
+    for w in warnings:
+        _config_logger.warning(w)
+    return warnings
 
 
 def _default_cors_origins() -> list[str]:

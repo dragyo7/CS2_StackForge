@@ -24,6 +24,7 @@ from app.services import (
     ops_service,
     scheduler,
     secrets_service,
+    telemetry_service,
     trust_service,
 )
 
@@ -320,9 +321,16 @@ def revoke_community_invite(
 @router.post("/community/invites/{invite_code}/accept")
 def accept_community_invite(
     invite_code: str,
+    request: Request,
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"invites_accept:{member.id}"),
+        max_calls=15,
+        window_seconds=300,
+        detail="Too many invite redemption attempts. Wait before trying again.",
+    )
     if member.is_local_dev_bypass:
         raise HTTPException(status_code=400, detail="Sign in with a user account to redeem an invite.")
     from app.models import User
@@ -739,6 +747,22 @@ def operational_overview(
 ):
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return ops_service.get_operational_overview(db, comm.id)
+
+
+@router.get("/ops/metrics")
+def operational_metrics(
+    request: Request,
+    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    db: Session = Depends(get_db),
+):
+    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    overview = ops_service.get_operational_overview(db, comm.id)
+    return {
+        "database": overview["database"],
+        "scheduler": overview["scheduler"],
+        "providers": overview["providers"],
+        "telemetry": telemetry_service.get_telemetry_snapshot(),
+    }
 
 
 @router.post("/demos/analyze")

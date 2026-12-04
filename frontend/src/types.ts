@@ -612,6 +612,21 @@ export interface OpsOverview {
     status: string;
     pending_jobs: number;
   };
+  telemetry?: {
+    uptime_seconds: number;
+    total_requests: number;
+    auth_failures: number;
+    rate_limited_hits: number;
+    server_errors: number;
+    matchmaking_generations: number;
+    matchmaking_regenerations: number;
+    latency_ms: {
+      sample_count: number;
+      p50: number;
+      p95: number;
+      max: number;
+    };
+  };
 }
 
 export interface CommunityStandingsResponse {

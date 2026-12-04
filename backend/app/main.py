@@ -3,10 +3,11 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from sqlalchemy import text
@@ -19,7 +20,7 @@ from app.providers.steam import SteamProvider
 from app.routes.platform import router as platform_router
 from app.routes.players import router as players_router
 from app.routes.rooms import router as rooms_router
-from app.services import scheduler
+from app.services import scheduler, telemetry_service
 from app.services.player_service import get_or_create_default_community
 
 
@@ -55,6 +56,52 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def observability_and_security_headers(request: Request, call_next):
+    request_id = request.headers.get("X-Request-Id") or str(uuid.uuid4())[:12]
+    start_ms = telemetry_service.monotonic_ms()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+    except Exception:
+        duration_ms = telemetry_service.monotonic_ms() - start_ms
+        route_obj = request.scope.get("route")
+        route_path = getattr(route_obj, "path", request.url.path)
+        telemetry_service.telemetry_registry.record_http_request(
+            request_id=request_id,
+            method=request.method,
+            route_path=route_path,
+            status_code=500,
+            duration_ms=duration_ms,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error.", "request_id": request_id},
+            headers={
+                "X-Request-Id": request_id,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+            },
+        )
+    duration_ms = telemetry_service.monotonic_ms() - start_ms
+    route_obj = request.scope.get("route")
+    route_path = getattr(route_obj, "path", request.url.path)
+    telemetry_service.telemetry_registry.record_http_request(
+        request_id=request_id,
+        method=request.method,
+        route_path=route_path,
+        status_code=status_code,
+        duration_ms=duration_ms,
+    )
+    response.headers.setdefault("X-Request-Id", request_id)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 app.include_router(players_router)
 app.include_router(rooms_router)

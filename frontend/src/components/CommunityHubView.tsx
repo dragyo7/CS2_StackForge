@@ -805,7 +805,7 @@ export const CommunityHubView: React.FC<Props> = ({
           <div className="card">
             <h3 style={{ marginBottom: '0.35rem' }}>Moderator Community Elo Adjustment</h3>
             <p className="small muted" style={{ marginTop: 0 }}>
-              Bounded adjustment (&plusmn;250) logged to the community audit trail. External FACEIT/Premier ratings remain untouched.
+              Bounded adjustment (&plusmn;200) logged to the community audit trail. External FACEIT/Premier ratings remain untouched.
             </p>
             <form onSubmit={handleAdjustElo} className="stack" style={{ gap: '0.45rem' }}>
               <div className="row" style={{ gap: '0.4rem' }}>
@@ -825,8 +825,8 @@ export const CommunityHubView: React.FC<Props> = ({
                 <input
                   className="input mono"
                   type="number"
-                  min={-250}
-                  max={250}
+                  min={-200}
+                  max={200}
                   aria-label="Elo delta"
                   style={{ width: '95px' }}
                   value={eloDelta}

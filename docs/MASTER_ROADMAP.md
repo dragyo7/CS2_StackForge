@@ -58,13 +58,13 @@
 
 | ID | Task | Status | Notes |
 |---|---|---|---|
-| D1 | Production architecture review & diagram | `NOT STARTED` | |
-| D2 | Docker & deployment hardening + fresh deployment test | `NOT STARTED` | |
-| D3 | Monitoring & observability (availability, latency, DB health, provider failures, refresh queues, matchmaking, auth failures, exceptions) | `NOT STARTED` | |
-| D4 | Backups & recovery documentation + isolated restore test | `NOT STARTED` | |
-| D5 | Rate limiting & abuse protection across sensitive endpoints | `NOT STARTED` | |
-| D6 | Production documentation (`DEPLOYMENT.md`, `OPERATIONS.md`, `BACKUP_AND_RECOVERY.md`, `SECURITY_HARDENING.md`, `PRODUCTION_READINESS_REPORT.md`) | `NOT STARTED` | |
-| D7 | Clean deployment verification | `NOT STARTED` | |
+| D1 | Production architecture review & diagram | `VERIFIED` | Documented production container + Postgres 16 architecture in `docs/DEPLOYMENT.md` & `docs/ARCHITECTURE.md` |
+| D2 | Docker & deployment hardening + fresh deployment test | `VERIFIED` | Added `.dockerignore`, `STACKFORGE_STRICT_ENV`/`STACKFORGE_VAULT_KEY` checks, security headers, non-root `uid=999`, verified `stackforge:phase-d-verify` build |
+| D3 | Monitoring & observability (availability, latency, DB health, provider failures, refresh queues, matchmaking, auth failures, exceptions) | `VERIFIED` | Created `telemetry_service.py`, HTTP middleware + structured JSON logs, `GET /api/ops/metrics`, surfaced in `OpsAndSettingsView.tsx` |
+| D4 | Backups & recovery documentation + isolated restore test | `VERIFIED` | Created `scripts/backup_db.py` & `scripts/restore_db.py` (online SQLite `.backup()`, SHA-256 manifest, Fernet `--encrypt`), verified in `test_phase_d_ops.py` |
+| D5 | Rate limiting & abuse protection across sensitive endpoints | `VERIFIED` | Added rate limits on invite redeem, room generate/regenerate, and Elo adjustment; verified 429 enforcement in `test_phase_d_ops.py` |
+| D6 | Production documentation (`DEPLOYMENT.md`, `OPERATIONS.md`, `BACKUP_AND_RECOVERY.md`, `SECURITY_HARDENING.md`, `PRODUCTION_READINESS_REPORT.md`) | `VERIFIED` | All 5 operational & security guides created/updated; verdict set honestly to `STAGING READY` |
+| D7 | Clean deployment verification | `VERIFIED` | Live Docker + PostgreSQL 16 deploy check (`DOCKER_DEPLOY_VERIFIED`), graceful `SIGTERM` stop (`rc=0`), restart persistence confirmed |
 
 ---
 
@@ -79,6 +79,11 @@
   - **Files changed:** `backend/app/services/{intelligence_service,demo_service,match_result_service}.py`, `backend/app/routes/{players,rooms,platform}.py`, `backend/app/schemas.py`, `backend/tests/test_phase_c_intelligence.py`, `frontend/src/{types,api}.ts`, `frontend/src/components/{PlayerStatsView,MatchRoomView,CommunityHubView}.tsx`, `docs/{PHASE_C_MIGRATION_PLAN,PHASE_C_ADVANCED_INTELLIGENCE_REPORT,MASTER_ROADMAP}.md`.
   - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `55/55` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass.
   - **Dependencies introduced:** None (optional `demoparser2` install documented and held for approval; zero DB schema migration executed).
+
+- **2026-12-04 (Phase D Deployment & Operations):**
+  - **Files changed:** `.dockerignore`, `backend/.env.example`, `backend/pyproject.toml`, `backend/app/{config,main}.py`, `backend/app/services/{ops_service,telemetry_service}.py`, `backend/app/routes/{platform,rooms}.py`, `backend/scripts/{__init__,backup_db,restore_db}.py`, `backend/tests/test_phase_d_ops.py`, `frontend/src/types.ts`, `frontend/src/components/{CommunityHubView,OpsAndSettingsView}.tsx`, `docs/{DEPLOYMENT,OPERATIONS,BACKUP_AND_RECOVERY,SECURITY_HARDENING,PRODUCTION_READINESS_REPORT,MASTER_ROADMAP}.md`.
+  - **Tests verified:** Ruff pass (`app tests scripts`), Bandit `0` issues, `pip check` pass, `pip-audit` `0` CVEs, Pytest `58/58` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass, Docker + PostgreSQL 16 deployment/persistence/graceful-stop verified (`DOCKER_DEPLOY_VERIFIED`).
+  - **Dependencies introduced:** None.
   - **Decisions requiring approval:** Pending before Phase C3 schema migration plan and Phase C5 demo parser dependency install.
 
 - **2026-12-04 (Phase B Product Completeness):**
@@ -90,3 +95,8 @@
   - **Files changed:** `backend/app/services/{intelligence_service,demo_service,match_result_service}.py`, `backend/app/routes/{players,rooms,platform}.py`, `backend/app/schemas.py`, `backend/tests/test_phase_c_intelligence.py`, `frontend/src/{types,api}.ts`, `frontend/src/components/{PlayerStatsView,MatchRoomView,CommunityHubView}.tsx`, `docs/{PHASE_C_MIGRATION_PLAN,PHASE_C_ADVANCED_INTELLIGENCE_REPORT,MASTER_ROADMAP}.md`.
   - **Tests verified:** Ruff pass, Bandit `0` issues, Pytest `55/55` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass.
   - **Dependencies introduced:** None (optional `demoparser2` install documented and held for approval; zero DB schema migration executed).
+
+- **2026-12-04 (Phase D Deployment & Operations):**
+  - **Files changed:** `.dockerignore`, `backend/.env.example`, `backend/pyproject.toml`, `backend/app/{config,main}.py`, `backend/app/services/{ops_service,telemetry_service}.py`, `backend/app/routes/{platform,rooms}.py`, `backend/scripts/{__init__,backup_db,restore_db}.py`, `backend/tests/test_phase_d_ops.py`, `frontend/src/types.ts`, `frontend/src/components/{CommunityHubView,OpsAndSettingsView}.tsx`, `docs/{DEPLOYMENT,OPERATIONS,BACKUP_AND_RECOVERY,SECURITY_HARDENING,PRODUCTION_READINESS_REPORT,MASTER_ROADMAP}.md`.
+  - **Tests verified:** Ruff pass (`app tests scripts`), Bandit `0` issues, `pip check` pass, `pip-audit` `0` CVEs, Pytest `58/58` pass, `tsc` `0` errors, Vitest `8/8` pass, Vite build pass, Playwright + axe-core `1/1` pass, Docker + PostgreSQL 16 deployment/persistence/graceful-stop verified (`DOCKER_DEPLOY_VERIFIED`).
+  - **Dependencies introduced:** None.

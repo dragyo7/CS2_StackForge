@@ -39,3 +39,6 @@ ignore = ["E501", "B008", "S104", "S105", "S106", "S110", "S112", "S311", "S608"
 [tool.bandit]
 targets = ["app"]
 skips = ["B101", "B104", "B105", "B106", "B110", "B311"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

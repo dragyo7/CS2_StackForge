@@ -154,6 +154,12 @@ def generate_teams(
     admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"room_generate:{admin.id}"),
+        max_calls=40,
+        window_seconds=60,
+        detail="Too many team generation requests. Wait briefly before retrying.",
+    )
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return room_service.generate_proposal(
         db, comm.id, room_id, seed=payload.seed, is_regenerate=False, force_cycle=payload.force_cycle
@@ -168,6 +174,12 @@ def regenerate_teams(
     admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"room_generate:{admin.id}"),
+        max_calls=40,
+        window_seconds=60,
+        detail="Too many team regeneration requests. Wait briefly before retrying.",
+    )
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return room_service.generate_proposal(
         db, comm.id, room_id, seed=payload.seed, is_regenerate=True, force_cycle=payload.force_cycle
@@ -363,6 +375,12 @@ def adjust_community_elo(
     admin: auth_service.Principal = Depends(auth_service.require_admin),
     db: Session = Depends(get_db),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"elo_adjust:{admin.id}"),
+        max_calls=30,
+        window_seconds=60,
+        detail="Too many Elo adjustment requests. Wait briefly before retrying.",
+    )
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
     return match_result_service.record_moderator_elo_adjustment(
         db, comm.id, payload.community_player_id, payload.delta, payload.reason, actor=admin.username

@@ -49,7 +49,7 @@
 ### Operational Security Controls
 - Community data (`notes`, ratings snapshot views, community standings, trust reports/watchlist) stays scoped by `community_id`.
 - `.env`, `*.dpapi.json`, `.stackforge-pids.json`, and `logs/` remain gitignored; temporary test DBs should stay in system temp directories via `DATABASE_URL`.
-- Future `.dem` uploads (`P3`, currently disabled) require `<= 250 MB` limit, Source2 header validation, SHA-256 deduplication, filename sanitization, and single-process background execution (`ProcessPoolExecutor(max_workers=1)`).
+- **Future / Optional `.dem` Uploads (`demo_service.py` + `POST /api/demos/analyze`):** Enforces `<= 250 MB` limit (`413`), Source 2 `PBDEMS2` header validation (`422` for invalid or Source 1 demos), SHA-256 checksums, filename sanitization, and `ProcessPoolExecutor(max_workers=1)`, returning honest `PARSER_NOT_INSTALLED` when no optional CS2 demo parser package is installed.
 
 ---
 
@@ -57,7 +57,7 @@
 
 - **Freshness Coordinator (`refresh_coordinator.py`):** Per-player/provider single-flight locks and cache TTLs (`steam_profile`: `900s`, `steam_bans`: `900s`, `leetify`: `1800s`, `faceit`: `1800s`, `cswatch`: `3600s` with `25 req/min` sliding cap).
 - **In-Process Asyncio Scheduler (`scheduler.py`):** Uses Python standard-library `asyncio` (no external scheduler package), runs startup and periodic `86400s` stale sweeps, disables cleanly when `STACKFORGE_DISABLE_SCHEDULER=1` or `"pytest" in sys.modules`, and reports state via `GET /api/health`.
-- **`Ops & Keys` (`GET /api/ops/overview`):** Surfaces honest per-provider health (`HEALTHY`, `PARTIAL_COVERAGE`, `NOT_CONFIGURED`, `DEGRADED`), rate-limit/private counts, stale/insufficient players with one-click refresh, and DPAPI key status.
+- **`Ops & Keys` (`GET /api/ops/overview`) & Metrics (`GET /api/ops/metrics`):** Surfaces honest per-provider health (`HEALTHY`, `PARTIAL_COVERAGE`, `NOT_CONFIGURED`, `DEGRADED`), rate-limit/private counts, stale/insufficient players, DPAPI/Fernet key status, and live HTTP telemetry (`total_requests`, `p50`/`p95`/`max` latency ms, `auth_failures`, `rate_limited_hits`, `server_errors`, and matchmaking generation counts via structured JSON logging in `telemetry_service.py`).
 
 ---
 
@@ -71,7 +71,7 @@
 | **Leetify `429` or private profile** | Bounded `Retry-After <= 5s` (max 3 attempts); profile-only success when `/matches` fails stores `PARTIAL`; missing fields stay `None`. |
 | **FACEIT `NOT_CONFIGURED` / `429`** | Falls back safely without blocking; Steam-linked FACEIT ELO/level still ingests via Leetify when exposed. |
 | **CSWatch `UNKNOWN` / `STALE` / `>=25/min`** | Maps explicitly to `UNKNOWN`, `STALE` (preserving current convictions vs >24h Steam cache), or `RATE_LIMITED`. |
-| **SQLite backups & migrations** | Keep manual backups (`backend/stackforge.db.bak*`) outside git commits. Startup `run_migrations()` (`migrations.py`) executes idempotent additive `ALTER TABLE` / `CREATE TABLE IF NOT EXISTS` statements preserving legacy rows. |
+| **SQLite backups & migrations** | Use `python -m scripts.backup_db` (SQLite online `.backup()` API + SHA-256 manifest + optional Fernet `--encrypt`) and `python -m scripts.restore_db` (checksum & overwrite safety gates). Never overwrite live `backend/stackforge.db` while running. Startup `run_migrations()` executes idempotent additive DDL preserving legacy rows. |
 
 ---
 
