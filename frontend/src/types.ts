@@ -775,3 +775,46 @@ export interface OutcomeRatingsResponse {
   players: OutcomeRatingPlayer[];
   backtest: RatingBacktest;
 }
+
+// Demo pipeline (awpy-parsed community demos)
+export interface DemoPlayerLine {
+  community_player_id: string | null;
+  steam_id64: string | null;
+  name: string;
+  team_side: string | null;
+  rounds_played: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  adr: number | null;
+  kast: number | null;
+  headshot_pct: number | null;
+  opening_kills: number;
+  opening_deaths: number;
+  traded_deaths: number;
+  untraded_deaths: number;
+  flash_assists: number;
+  utility_damage: number;
+  enemies_flashed: number;
+  clutches_won: number;
+  clutches_played: number;
+}
+
+export interface DemoUploadOut {
+  id: string;
+  room_id: string | null;
+  source: string;
+  external_match_id: string | null;
+  original_filename: string;
+  size_bytes: number;
+  status: 'PENDING' | 'PARSING' | 'PARSED' | 'FAILED';
+  error: string | null;
+  parser_version: string | null;
+  map_name: string | null;
+  rounds_played: number | null;
+  uploaded_by: string;
+  created_at: string;
+  parsed_at: string | null;
+  raw_file_available: boolean;
+  players?: DemoPlayerLine[];
+}

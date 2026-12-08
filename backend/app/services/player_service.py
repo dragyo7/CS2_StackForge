@@ -241,14 +241,26 @@ def select_effective_player_stats(
     lifetime_snap = next((r for r in rows if r.scope == "lifetime" and r.freshness != "STALE"), None) or next(
         (r for r in rows if r.scope == "lifetime"), None
     )
+    # First-party demo stats (parsed from the community's own matches) win wherever they exist.
+    demo_snap = next((r for r in rows if r.provider == "community_demo" and r.scope == "demo_rolling"), None)
+    rows = [r for r in rows if r is not demo_snap]
+    if recent_snap is demo_snap:
+        recent_snap = next((r for r in rows if r.scope == "recent"), None)
+    if lifetime_snap is demo_snap:
+        lifetime_snap = next((r for r in rows if r.scope == "lifetime"), None)
     fallback_snap = rows[0] if rows else None
 
-    primary = recent_snap or lifetime_snap or fallback_snap
+    primary = recent_snap or lifetime_snap or fallback_snap or demo_snap
     lifetime_or_fb = lifetime_snap or fallback_snap
     recent_or_fb = recent_snap or lifetime_snap or fallback_snap
 
     def _pick(attr: str, prefer_recent: bool):
-        order = (recent_snap, lifetime_snap, fallback_snap) if prefer_recent else (lifetime_snap, recent_snap, fallback_snap)
+        order = (demo_snap, recent_snap, lifetime_snap, fallback_snap) if prefer_recent else (
+            demo_snap,
+            lifetime_snap,
+            recent_snap,
+            fallback_snap,
+        )
         for snap in order:
             if snap is not None:
                 val = getattr(snap, attr, None)
@@ -263,7 +275,7 @@ def select_effective_player_stats(
         if primary.freshness == "STALE" or (cap is not None and (now - cap).days >= 14):
             stats_stale = True
 
-    sample_src = recent_snap or lifetime_snap or fallback_snap
+    sample_src = recent_snap or lifetime_snap or fallback_snap or demo_snap
     sample_size = (sample_src.sample_size or sample_src.matches_played or 0) if sample_src else 0
 
     return {

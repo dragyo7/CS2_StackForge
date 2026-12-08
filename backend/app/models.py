@@ -565,3 +565,69 @@ class AuditEvent(Base):
     actor: Mapped[str] = mapped_column(String(120), default="Host", nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DemoUpload(Base):
+    """A CS2 demo (.dem) uploaded by an admin or pushed by a MatchZy server, plus its parse state.
+
+    Only scoreboard-level stats are derived from demos. Chat is never parsed or stored.
+    """
+
+    __tablename__ = "demo_uploads"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    community_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    room_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(24), default="manual_upload", nullable=False)  # manual_upload | matchzy
+    external_match_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="PENDING", nullable=False)  # PENDING|PARSING|PARSED|FAILED
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    parser_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    map_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    rounds_played: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uploaded_by: Mapped[str] = mapped_column(String(120), default="Host", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    parsed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    player_stats: Mapped[list["DemoPlayerStat"]] = relationship(
+        back_populates="demo", cascade="all, delete-orphan", order_by="DemoPlayerStat.kills.desc()"
+    )
+
+
+class DemoPlayerStat(Base):
+    """One player's scoreboard line from one parsed demo (awpy ``Demo.stats``)."""
+
+    __tablename__ = "demo_player_stats"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    demo_id: Mapped[str] = mapped_column(ForeignKey("demo_uploads.id", ondelete="CASCADE"), nullable=False, index=True)
+    community_player_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    player_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    steam_id64: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    team_side: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    rounds_played: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    kills: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    deaths: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    assists: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    adr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    kast: Mapped[float | None] = mapped_column(Float, nullable=True)
+    headshot_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    opening_kills: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    opening_deaths: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    traded_deaths: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    flash_assists: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    utility_damage: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    flashes_thrown: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    enemies_flashed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    flash_duration_dealt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    clutches_played: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    clutches_won: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    multi_kill_rounds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    demo: Mapped[DemoUpload] = relationship(back_populates="player_stats")
