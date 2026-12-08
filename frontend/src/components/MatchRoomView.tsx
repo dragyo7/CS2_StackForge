@@ -1403,6 +1403,17 @@ export const MatchRoomView: React.FC<Props> = ({
                 <p style={{ margin: '0 0 0.75rem', fontSize: '0.88rem', color: 'var(--text-primary)' }}>
                   {activeProposal.explanation.good_match_summary || activeProposal.explanation.summary}
                 </p>
+                {activeProposal.explanation.outcome_rating_note && (
+                  <p className="small muted" style={{ margin: '-0.4rem 0 0.75rem' }}>
+                    {activeProposal.explanation.predicted_team_a_win != null && (
+                      <span className="badge" style={{ marginRight: '0.4rem' }}>
+                        Win chance A {Math.round(activeProposal.explanation.predicted_team_a_win * 100)}% • B{' '}
+                        {100 - Math.round(activeProposal.explanation.predicted_team_a_win * 100)}%
+                      </span>
+                    )}
+                    {activeProposal.explanation.outcome_rating_note}
+                  </p>
+                )}
 
                 {(activeProposal.explanation.aim_utility_comparison ||
                   activeProposal.explanation.rating_comparison ||

@@ -49,6 +49,7 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
+from app.services.outcome_rating import balancer_ratings_for_roster
 from app.services.leetify_retention import enforce_leetify_retention, leetify_in_balancer_enabled
 from app.services.player_service import build_player_input, to_players_out_batch
 
@@ -704,6 +705,12 @@ def generate_proposal(
 
     enforce_leetify_retention(db)
     inputs, constraints, input_snapshot = _build_player_inputs(db, room)
+    ratings = balancer_ratings_for_roster(
+        db,
+        community_id,
+        [pin.community_player_id for pin in inputs],
+        prior_strength={item["id"]: item.get("normalized_strength") for item in input_snapshot},
+    )
     exclude_keys: set[str] = set()
     if is_regenerate and not force_cycle:
         exclude_keys = {p.partition_key for p in room.proposals}
@@ -714,6 +721,8 @@ def generate_proposal(
             constraints=constraints,
             seed=seed,
             exclude_partition_keys=exclude_keys,
+            win_prob_fn=ratings.win_prob if ratings else None,
+            rating_coverage=ratings.coverage if ratings else 0.0,
         )
     except UnsatisfiableConstraintsError as exc:
         raise HTTPException(
@@ -824,6 +833,19 @@ def _snapshot_to_normalized(snapshot: list[dict]) -> tuple[dict, dict[str, Playe
     return normalized, inputs
 
 
+def _rating_kwargs(db: Session, community_id: str, snapshot: list[dict]) -> dict:
+    """Outcome-rating inputs for re-evaluating a stored proposal (swaps, alternatives)."""
+    ratings = balancer_ratings_for_roster(
+        db,
+        community_id,
+        [item["id"] for item in snapshot],
+        prior_strength={item["id"]: item.get("normalized_strength") for item in snapshot},
+    )
+    if ratings is None:
+        return {}
+    return {"win_prob_fn": ratings.win_prob, "rating_coverage": ratings.coverage}
+
+
 def preview_swap(db: Session, community_id: str, room_id: str, req: SwapPreviewRequest) -> SwapPreviewResponse:
     room = _load_room(db, community_id, room_id)
     gen = next((p for p in room.proposals if p.id == req.generation_id), None)
@@ -842,8 +864,11 @@ def preview_swap(db: Session, community_id: str, room_id: str, req: SwapPreviewR
     else:
         raise HTTPException(status_code=422, detail="Swap requires one player from Team A and one player from Team B.")
 
-    normalized, _ = _snapshot_to_normalized(json.loads(gen.input_snapshot_json))
-    after = evaluate_split(tuple(new_a), tuple(new_b), normalized, gen.seed)
+    swap_snapshot = json.loads(gen.input_snapshot_json)
+    normalized, _ = _snapshot_to_normalized(swap_snapshot)
+    after = evaluate_split(
+        tuple(new_a), tuple(new_b), normalized, gen.seed, **_rating_kwargs(db, community_id, swap_snapshot)
+    )
 
     return SwapPreviewResponse(
         before_team_a_strength=gen.team_a_strength,
@@ -882,7 +907,9 @@ def commit_swap(db: Session, community_id: str, room_id: str, req: SwapCommitReq
 
     snapshot = json.loads(gen.input_snapshot_json)
     normalized, _ = _snapshot_to_normalized(snapshot)
-    after = evaluate_split(tuple(new_a), tuple(new_b), normalized, gen.seed)
+    after = evaluate_split(
+        tuple(new_a), tuple(new_b), normalized, gen.seed, **_rating_kwargs(db, community_id, snapshot)
+    )
     c_snap = json.loads(gen.constraints_snapshot_json)
     constraints = TeamConstraints(
         locked_a=frozenset(c_snap.get("locked_a", [])),
@@ -943,8 +970,15 @@ def adopt_alternative(
     if not chosen:
         raise HTTPException(status_code=404, detail="Selected alternative was not found in this proposal.")
 
-    normalized, _ = _snapshot_to_normalized(json.loads(gen.input_snapshot_json))
-    after = evaluate_split(tuple(chosen["team_a_ids"]), tuple(chosen["team_b_ids"]), normalized, gen.seed)
+    alt_snapshot = json.loads(gen.input_snapshot_json)
+    normalized, _ = _snapshot_to_normalized(alt_snapshot)
+    after = evaluate_split(
+        tuple(chosen["team_a_ids"]),
+        tuple(chosen["team_b_ids"]),
+        normalized,
+        gen.seed,
+        **_rating_kwargs(db, community_id, alt_snapshot),
+    )
     c_snap = json.loads(gen.constraints_snapshot_json)
     constraints = TeamConstraints(
         locked_a=frozenset(c_snap.get("locked_a", [])),

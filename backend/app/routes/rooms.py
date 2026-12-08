@@ -23,7 +23,15 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
-from app.services import auth_service, community_service, intelligence_service, match_result_service, player_service, room_service
+from app.services import (
+    auth_service,
+    community_service,
+    intelligence_service,
+    match_result_service,
+    outcome_rating,
+    player_service,
+    room_service,
+)
 
 router = APIRouter(prefix="/api", tags=["rooms"])
 
@@ -467,6 +475,28 @@ def community_standings(
     return match_result_service.get_community_standings(
         db, comm.id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES)
     )
+
+
+@router.get("/ratings")
+def outcome_ratings(
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    """OpenSkill outcome ratings replayed from recorded results, plus an honest backtest."""
+    comm, _role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return outcome_rating.leaderboard(db, comm.id)
+
+
+@router.get("/ratings/players/{community_player_id}")
+def outcome_rating_history(
+    community_player_id: str,
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm, _role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return outcome_rating.player_history(db, comm.id, community_player_id)
 
 
 @router.get("/lineups/{share_slug}")
