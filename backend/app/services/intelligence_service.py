@@ -18,6 +18,7 @@ ACTIVE_DUTY_MAPS = (
     "de_overpass",
     "de_ancient",
     "de_anubis",
+    "de_cache",
     "de_dust2",
     "de_train",
     "de_vertigo",

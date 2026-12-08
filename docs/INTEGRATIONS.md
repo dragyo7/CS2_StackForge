@@ -55,7 +55,7 @@ StackForge runs keyless out of the box (Steam `?xml=1`, Leetify Public v3, CSWat
 ### Governance Boundaries (Mandatory Until Resolved)
 - **Do not claim full API Terms compliance** while `/developers` (third-party embeds/API, commercial permitted) conflicts with general `/terms` §4 (*"beyond your personal lookup use"*).
 - **Do not silently expand historical storage or redistribution** of CSWatch data across broader public/multi-tenant feeds without written CSWatch confirmation or a keyed agreement.
-- **Preserve separate Steam vs conviction freshness:** [cswatch.py](file:///d:/CS2_StackForge/backend/app/providers/cswatch.py) enforces a 25 req/min sliding cap (`3600s` TTL), preserves `UNKNOWN` / `STALE` / `FLAGGED` / `OK`, surfaces direct `cswatch.gg/player/{id}` attribution + non-verdict disclaimers, and stores separate `"steam_data_freshness"` (`STALE`/`CURRENT`/`UNKNOWN`) vs `"convictions_freshness"` (`CURRENT`/`UNKNOWN`), `"convictions_current"`, and `"permission_status": "CLARIFICATION_REQUIRED"`.
+- **Preserve separate Steam vs conviction freshness:** [cswatch.py](../backend/app/providers/cswatch.py) enforces a 25 req/min sliding cap (`3600s` TTL), preserves `UNKNOWN` / `STALE` / `FLAGGED` / `OK`, surfaces direct `cswatch.gg/player/{id}` attribution + non-verdict disclaimers, and stores separate `"steam_data_freshness"` (`STALE`/`CURRENT`/`UNKNOWN`) vs `"convictions_freshness"` (`CURRENT`/`UNKNOWN`), `"convictions_current"`, and `"permission_status": "CLARIFICATION_REQUIRED"`.
 
 ### Draft Clarification Email to `support@cswatch.gg` (Not Sent)
 

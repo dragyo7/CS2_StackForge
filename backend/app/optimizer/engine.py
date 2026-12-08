@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Iterable
@@ -8,17 +9,30 @@ from typing import Iterable
 from app.optimizer.normalizer import NORMALIZER_VERSION, NormalizedPlayer, PlayerInput, normalize_player
 
 ALGORITHM_VERSION = "stackforge_126_v2"
-MAP_POOL_VERSION = "active_duty_v1"
-# Internal active map pool prior (never exposed as a map picker or recommendation)
-INTERNAL_MAP_POOL: tuple[str, ...] = (
-    "mirage",
-    "inferno",
-    "nuke",
-    "overpass",
+MAP_POOL_VERSION = "active_duty_2026_s5"
+# CS2 Active Duty pool since Premier Season 5 (8 Jul 2026): Cache replaced Overpass.
+# Override with STACKFORGE_MAP_POOL="mirage,inferno,..." when Valve rotates the pool.
+# Internal map-pool prior only (never exposed as a map picker or recommendation).
+DEFAULT_ACTIVE_DUTY_POOL: tuple[str, ...] = (
     "ancient",
     "anubis",
+    "cache",
     "dust2",
+    "inferno",
+    "mirage",
+    "nuke",
 )
+
+
+def _load_map_pool() -> tuple[str, ...]:
+    raw = (os.getenv("STACKFORGE_MAP_POOL") or "").strip()
+    if not raw:
+        return DEFAULT_ACTIVE_DUTY_POOL
+    maps = tuple(m.strip().lower().removeprefix("de_") for m in raw.split(",") if m.strip())
+    return maps or DEFAULT_ACTIVE_DUTY_POOL
+
+
+INTERNAL_MAP_POOL: tuple[str, ...] = _load_map_pool()
 
 
 class UnsatisfiableConstraintsError(ValueError):
@@ -257,7 +271,7 @@ def evaluate_split(
     else:
         form_gap = 0.0
 
-    # Internal active map-pool robustness (equal weights 1/7; never exposes a map picker)
+    # Internal active map-pool robustness (equal weights per pool map; never exposes a map picker)
     has_map_data = any(bool(p.map_adjustments) for p in team_a_players + team_b_players)
     if has_map_data:
         map_gaps = []

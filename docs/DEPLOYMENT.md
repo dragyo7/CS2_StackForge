@@ -25,10 +25,10 @@ flowchart LR
 
 ## 2. Container Build & Security Guarantees
 
-- **Multi-stage [Dockerfile](file:///d:/CS2_StackForge/Dockerfile):**
+- **Multi-stage [Dockerfile](../Dockerfile):**
   - Stage 1 (`node:24-slim`): deterministic `npm ci && npm run build` compiling React + TypeScript into `frontend/dist`.
-  - Stage 2 (`python:3.12.10-slim`): installs pinned runtime dependencies from [backend/requirements.txt](file:///d:/CS2_StackForge/backend/requirements.txt), creates non-root user/group `stackforge` (`uid=999`), mounts SPA static assets cleanly under `/app/frontend/dist`, and exposes HTTP health check `GET /api/health`.
-- **[.dockerignore](file:///d:/CS2_StackForge/.dockerignore):** Excludes local `backend/stackforge.db`, `backend/.env`, `*.dpapi.json`, `.venv`, `node_modules`, and `logs/` from container images.
+  - Stage 2 (`python:3.12.10-slim`): installs pinned runtime dependencies from [backend/requirements.txt](../backend/requirements.txt), creates non-root user/group `stackforge` (`uid=999`), mounts SPA static assets cleanly under `/app/frontend/dist`, and exposes HTTP health check `GET /api/health`.
+- **[.dockerignore](../.dockerignore):** Excludes local `backend/stackforge.db`, `backend/.env`, `*.dpapi.json`, `.venv`, `node_modules`, and `logs/` from container images.
 
 ---
 
@@ -57,4 +57,4 @@ flowchart LR
    ```
 3. **Configure Service Environment:** Set `STACKFORGE_RUNTIME_MODE=HOSTED_FREE`, `DATABASE_URL`, `STACKFORGE_VAULT_KEY`, and any optional provider keys in the host secret manager (`render.yaml` Blueprint preconfigures `HOSTED_FREE` defaults).
 4. **Verify Health:** Poll `GET /api/health` until HTTP `200` returns `"status": "ok"`, `"database_connected": true`, `"frontend_bundle": "mounted"`.
-5. **Claim Community Host:** Register the first user account (`POST /api/auth/signup` or UI). The first account becomes `OWNER` (`Host`), and subsequent signups require optional invite codes or default to `MEMBER`.
+5. **Claim Community Host:** Register the first account in the UI with the `STACKFORGE_OWNER_BOOTSTRAP_TOKEN` value (Render generates it; see the service's Environment tab) in the token field. That account becomes `OWNER` (`Host`). Signups are invite-only (`STACKFORGE_SIGNUP_MODE=invite_only`, the hosted default): every later account needs a community invite code created by an owner or admin.

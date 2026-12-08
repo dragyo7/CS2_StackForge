@@ -1,6 +1,6 @@
 # StackForge — Backup & Disaster Recovery Runbook
 
-**Scripts:** [backup_db.py](file:///d:/CS2_StackForge/backend/scripts/backup_db.py), [restore_db.py](file:///d:/CS2_StackForge/backend/scripts/restore_db.py)
+**Scripts:** [backup_db.py](../backend/scripts/backup_db.py), [restore_db.py](../backend/scripts/restore_db.py)
 
 ---
 
@@ -65,4 +65,4 @@ cd D:\CS2_StackForge\backend
 ## 4. Secret Vault & Migration Rollback
 
 - **Credentials Vault:** Hosted deployments store provider keys in environment variables or Fernet-encrypted `.stackforge_secrets.dpapi.json` (`STACKFORGE_VAULT_KEY`). Back up `STACKFORGE_VAULT_KEY` in an external secret manager; encrypted backups cannot be decrypted without it.
-- **Database Schema Rollback:** All StackForge schema migrations ([migrations.py](file:///d:/CS2_StackForge/backend/app/migrations.py)) are additive. Rolling back application releases to a prior Git commit keeps existing rows intact without destructive `DROP COLUMN` operations.
+- **Database Schema Rollback:** All StackForge schema migrations ([migrations.py](../backend/app/migrations.py)) are additive. Rolling back application releases to a prior Git commit keeps existing rows intact without destructive `DROP COLUMN` operations.

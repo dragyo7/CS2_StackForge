@@ -44,9 +44,11 @@ describe('api client auth & CSRF behavior', () => {
     vi.restoreAllMocks();
   });
 
-  it('attaches X-CSRF-Token on mutating requests and Bearer token when stored', async () => {
+  it('uses the HttpOnly cookie session (no Bearer token) and attaches X-CSRF-Token on mutations', async () => {
+    localStorage.setItem('stackforge_session_token', 'legacy-tok');
     setStoredToken('tok-123');
-    expect(getStoredToken()).toBe('tok-123');
+    expect(getStoredToken()).toBeNull();
+    expect(localStorage.getItem('stackforge_session_token')).toBeNull();
     document.cookie = 'stackforge_csrf=csrf-abc-999; path=/';
 
     const calls: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
@@ -63,7 +65,7 @@ describe('api client auth & CSRF behavior', () => {
     }) as typeof fetch;
 
     await api.listPlayers();
-    expect(calls[0].headers['Authorization']).toBe('Bearer tok-123');
+    expect(calls[0].headers['Authorization']).toBeUndefined();
     expect(calls[0].headers['X-CSRF-Token']).toBeUndefined();
 
     await api.createRoom('Night Stack');

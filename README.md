@@ -15,15 +15,15 @@ StackForge helps a private CS2 community select ten players, inspect source-qual
 
 ## Quick Start (Windows Local V2 — Ports `8001` / `5174`)
 
-Double-click [Start-StackForge.bat](file:///d:/CS2_StackForge/Start-StackForge.bat) in `D:\CS2_StackForge`, or run:
+Double-click [Start-StackForge.bat](Start-StackForge.bat) in the repo root, or run:
 
 ```powershell
-D:\CS2_StackForge\Start-StackForge.bat
+./Start-StackForge.bat
 # Stop launcher-managed processes cleanly:
-D:\CS2_StackForge\Start-StackForge.bat -Stop
+./Start-StackForge.bat -Stop
 ```
 
-Open `http://127.0.0.1:5174/`. Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>`. For free cloud hosting (Render Docker Web Service + Neon PostgreSQL blueprint via [Dockerfile](file:///d:/CS2_StackForge/Dockerfile) & [render.yaml](file:///d:/CS2_StackForge/render.yaml)), see [Operations Guide](docs/OPERATIONS.md); for manual dev setup (`Python 3.12.10` baseline), testing, and builds, see [Development Guide](docs/DEVELOPMENT.md).
+Open `http://127.0.0.1:5174/`. Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>`. For free cloud hosting (Render Docker Web Service + Neon PostgreSQL blueprint via [Dockerfile](Dockerfile) & [render.yaml](render.yaml)), see [Operations Guide](docs/OPERATIONS.md); for manual dev setup (`Python 3.12.10` baseline), testing, and builds, see [Development Guide](docs/DEVELOPMENT.md).
 
 ---
 

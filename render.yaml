@@ -12,6 +12,10 @@ services:
       # Recommended free persistent DB: Neon PostgreSQL (https://neon.tech) connection string (`postgresql://...`).
       - key: DATABASE_URL
         sync: false
+      # Signups are invite-only when hosted. The first account must enter this token to become
+      # OWNER (Render generates it; copy it from the service's Environment tab).
+      - key: STACKFORGE_OWNER_BOOTSTRAP_TOKEN
+        generateValue: true
       # Optional CS2 Provider API keys (works keyless with Steam XML + Leetify Public v3 + CSWatch)
       - key: STEAM_API_KEY
         sync: false

@@ -26,6 +26,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
           pip check
+      - name: Guard against committed databases
+        run: |
+          if git -C .. ls-files | grep -E '\.(db|sqlite|sqlite3)$'; then
+            echo "Database files must not be committed (they contain real player data)." && exit 1
+          fi
       - name: Lint (Ruff)
         run: ruff check app tests scripts
       - name: Static security scan (Bandit)
