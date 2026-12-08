@@ -57,6 +57,9 @@ export const MatchRoomView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [seed, setSeed] = useState('42');
+  const [commendTo, setCommendTo] = useState('');
+  const [commendTag, setCommendTag] = useState('great_comms');
+  const [commendNote, setCommendNote] = useState('');
   const [exhaustedMsg, setExhaustedMsg] = useState<string | null>(null);
 
   // Inline quick-add player inside match room without losing selection
@@ -1245,6 +1248,41 @@ export const MatchRoomView: React.FC<Props> = ({
                 )}
               </div>
 
+              <div className="row" style={{ gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.6rem' }}>
+                <span className="small muted">Commend a teammate:</span>
+                <select className="select" value={commendTo} onChange={(e) => setCommendTo(e.target.value)} style={{ maxWidth: 180 }}>
+                  <option value="">Choose player</option>
+                  {room.roster.map((r) => (
+                    <option key={r.player.id} value={r.player.id}>
+                      {r.player.display_name}
+                    </option>
+                  ))}
+                </select>
+                <select className="select" value={commendTag} onChange={(e) => setCommendTag(e.target.value)} style={{ maxWidth: 160 }}>
+                  <option value="great_comms">Great comms</option>
+                  <option value="clutch_player">Clutch player</option>
+                  <option value="utility_master">Utility master</option>
+                  <option value="team_player">Team player</option>
+                  <option value="calm_leader">Calm leader</option>
+                  <option value="entry_fragger">Entry fragger</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  disabled={!commendTo}
+                  onClick={async () => {
+                    try {
+                      await api.commend(room.id, commendTo, commendTag);
+                      setCommendNote('Commendation sent.');
+                    } catch (err) {
+                      onError(err instanceof ApiError ? err.message : 'Could not send commendation.');
+                    }
+                  }}
+                >
+                  Commend
+                </button>
+                {commendNote && <span className="small muted">{commendNote}</span>}
+              </div>
               <form onSubmit={handleRecordResult} className="stack" style={{ gap: '0.5rem' }}>
                 <div className="form-grid">
                   <div>

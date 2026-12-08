@@ -631,3 +631,36 @@ class DemoPlayerStat(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     demo: Mapped[DemoUpload] = relationship(back_populates="player_stats")
+
+
+class GrowthPlan(Base):
+    """A weekly single-focus improvement plan generated from a player's demo stats."""
+
+    __tablename__ = "growth_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    community_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    community_player_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    focus_key: Mapped[str] = mapped_column(String(48), nullable=False)
+    baseline_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    plan_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE", nullable=False)  # ACTIVE|COMPLETED|REPLACED
+    created_by: Mapped[str] = mapped_column(String(120), default="Host", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Commendation(Base):
+    """Positive-only teammate recognition after a match (helps support/IGL work show up)."""
+
+    __tablename__ = "commendations"
+    __table_args__ = (UniqueConstraint("room_id", "from_user_id", "to_community_player_id", "tag"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    community_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    room_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    from_user_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    to_community_player_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    tag: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
