@@ -20,7 +20,7 @@ from app.providers.steam import SteamProvider
 from app.routes.platform import router as platform_router
 from app.routes.players import router as players_router
 from app.routes.rooms import router as rooms_router
-from app.services import scheduler, telemetry_service
+from app.services import leetify_retention, scheduler, telemetry_service
 from app.services.player_service import get_or_create_default_community
 
 
@@ -31,12 +31,15 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         get_or_create_default_community(db)
+        leetify_retention.enforce_leetify_retention(db)
     finally:
         db.close()
     scheduler.start_background_scheduler()
+    leetify_retention.start_retention_sweeper()
     try:
         yield
     finally:
+        await leetify_retention.stop_retention_sweeper()
         await scheduler.stop_background_scheduler()
 
 
@@ -144,6 +147,8 @@ def health():
             "steam": "configured" if SteamProvider().is_configured else "not_configured",
             "faceit": "configured" if FaceitProvider().is_configured else "not_configured",
             "leetify": "keyless_public_ready" if not LeetifyProvider().api_key else "configured",
+            "leetify_cache_max_hours": leetify_retention.LEETIFY_MAX_CACHE_SECONDS // 3600,
+            "leetify_in_balancer": leetify_retention.leetify_in_balancer_enabled(),
             "cswatch": "public_ready",
         },
         "map_policy": "random_no_picker",
