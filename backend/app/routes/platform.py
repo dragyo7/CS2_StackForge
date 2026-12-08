@@ -169,25 +169,40 @@ def me(request: Request, response: Response, authorization: str | None = Header(
 
 @router.get("/auth/users")
 def list_users(
-    _admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    return {"users": auth_service.list_users_for_admin(db)}
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
+    return {"users": auth_service.list_users_for_community(db, comm.id)}
 
 
 @router.patch("/auth/users/{user_id}/role")
 def update_role(
     user_id: str,
     payload: RoleUpdateRequest,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    updated = auth_service.update_user_role(db, user_id, payload.role, actor=admin)
+    comm, eff_role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
+    updated = auth_service.update_community_member_role(
+        db,
+        comm.id,
+        user_id,
+        payload.role,
+        actor=member,
+        actor_effective_role=eff_role,
+    )
     return {
-        "id": updated.id,
-        "email": updated.email,
-        "username": updated.username,
-        "role": updated.role,
+        "id": updated["id"],
+        "email": updated["email"],
+        "username": updated["username"],
+        "role": updated["role"],
     }
 
 
@@ -199,6 +214,41 @@ def link_my_steam(
 ):
     sid = auth_service.link_own_steam(db, member, payload.steam_input)
     return {"linked_steam_id64": sid}
+
+
+class SteamOpenIDVerifyRequest(BaseModel):
+    openid_params: dict[str, str]
+
+
+@router.post("/auth/me/steam/openid-verify")
+async def verify_my_steam_openid(
+    payload: SteamOpenIDVerifyRequest,
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"steam_openid:{member.id}"),
+        max_calls=10,
+        window_seconds=300,
+        detail="Too many Steam OpenID verification attempts. Wait before retrying.",
+    )
+    with request_db_session(request) as db:
+        sid = await auth_service.verify_and_link_steam_openid(db, member, payload.openid_params)
+    return {"linked_steam_id64": sid, "verified": True}
+
+
+@router.put("/auth/users/{user_id}/steam")
+def admin_link_member_steam(
+    user_id: str,
+    payload: LinkSteamRequest,
+    request: Request,
+    member: auth_service.Principal = Depends(auth_service.require_member),
+    db: Session = Depends(get_db),
+):
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
+    return auth_service.admin_link_user_steam(db, comm.id, user_id, payload.steam_input)
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +286,7 @@ def list_communities(
 @router.post("/communities", status_code=201)
 def create_community(
     payload: CommunityCreateRequest,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_platform_admin),
     db: Session = Depends(get_db),
 ):
     return community_service.create_community(
@@ -254,18 +304,20 @@ def community_overview(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return community_service.get_community_overview(db, comm, member)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return community_service.get_community_overview(db, comm, member, effective_role=eff_role)
 
 
 @router.patch("/community/current")
 def update_current_community(
     payload: CommunityUpdateRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     updated = community_service.update_community_settings(
         db,
         comm.id,
@@ -286,20 +338,23 @@ def update_current_community(
 def create_community_invite(
     payload: InviteCreateRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"invites:{admin.id}"),
+        auth_service._client_key(request, f"invites:{member.id}"),
         max_calls=20,
         window_seconds=60,
         detail="Too many invite creations. Wait briefly before retrying.",
     )
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, eff_role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return community_service.create_invite(
         db,
         comm.id,
-        admin,
+        member,
+        actor_effective_role=eff_role,
         label=payload.label,
         target_role=payload.target_role,
         max_uses=payload.max_uses,
@@ -311,10 +366,12 @@ def create_community_invite(
 def revoke_community_invite(
     invite_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return community_service.revoke_invite(db, comm.id, invite_id)
 
 
@@ -362,10 +419,18 @@ class ConfirmIdentityLinkRequest(BaseModel):
 async def resolve_identity(
     payload: ResolveIdentityRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"identity_resolve:{member.id}"),
+        max_calls=25,
+        window_seconds=60,
+        detail="Too many identity resolution requests. Wait briefly before retrying.",
+    )
     with request_db_session(request) as db:
-        comm_id = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id")).id
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     return await identity_resolver.resolve_identifier(
         None,
         comm_id,
@@ -379,17 +444,22 @@ async def resolve_identity(
 def confirm_identity(
     payload: ConfirmIdentityLinkRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
+    safe_profile_url = (
+        trust_service.sanitize_safe_http_url(payload.profile_url) if payload.profile_url else None
+    )
     return identity_resolver.confirm_identity_link(
         db,
         comm.id,
         community_player_id=payload.community_player_id,
         provider=payload.provider,
         external_id=payload.external_id,
-        profile_url=payload.profile_url,
+        profile_url=safe_profile_url,
         steam_id64=payload.steam_id64,
     )
 
@@ -409,15 +479,24 @@ class GoogleSheetRequest(BaseModel):
 async def preview_google_sheet(
     payload: GoogleSheetRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"imports:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many spreadsheet import requests. Wait briefly before retrying.",
+    )
+    with request_db_session(request) as db:
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     csv_text, export_url = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         preview = import_service.preview_spreadsheet(
             db,
-            comm.id,
+            comm_id,
             headers=headers,
             rows=rows,
             mapping_override=payload.mapping_override,
@@ -432,15 +511,24 @@ async def preview_google_sheet(
 async def commit_google_sheet(
     payload: GoogleSheetRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"imports:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many spreadsheet import requests. Wait briefly before retrying.",
+    )
+    with request_db_session(request) as db:
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     csv_text, _ = await import_service.fetch_google_sheet_csv(payload.url)
     headers, rows = import_service.parse_csv_bytes(csv_text.encode("utf-8"))
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.commit_spreadsheet_import(
             db,
-            comm.id,
+            comm_id,
             source_type="GOOGLE_SHEET",
             source_label="Google Sheet",
             source_url=payload.url,
@@ -458,8 +546,18 @@ async def preview_file_import(
     file: UploadFile = File(...),
     mapping_json: str | None = Form(default=None),
     default_rating: float = Form(default=55.0),
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"imports:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many spreadsheet import requests. Wait briefly before retrying.",
+    )
+    with request_db_session(request) as db:
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     raw = await file.read()
     if len(raw) > import_service.MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="Uploaded spreadsheet exceeds the 5 MB size limit.")
@@ -475,9 +573,8 @@ async def preview_file_import(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.preview_spreadsheet(
-            db, comm.id, headers=headers, rows=rows, mapping_override=mapping, default_rating=default_rating
+            db, comm_id, headers=headers, rows=rows, mapping_override=mapping, default_rating=default_rating
         )
 
 
@@ -488,8 +585,18 @@ async def commit_file_import(
     mapping_json: str | None = Form(default=None),
     overwrite_manual: bool = Form(default=False),
     default_rating: float = Form(default=55.0),
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"imports:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many spreadsheet import requests. Wait briefly before retrying.",
+    )
+    with request_db_session(request) as db:
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     raw = await file.read()
     if len(raw) > import_service.MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="Uploaded spreadsheet exceeds the 5 MB size limit.")
@@ -507,10 +614,9 @@ async def commit_file_import(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail="Invalid mapping_json JSON payload.") from exc
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
         return import_service.commit_spreadsheet_import(
             db,
-            comm.id,
+            comm_id,
             source_type=stype,
             source_label=file.filename or stype,
             source_url=None,
@@ -525,10 +631,12 @@ async def commit_file_import(
 @router.get("/imports/history")
 def import_history(
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return import_service.list_import_history(db, comm.id)
 
 
@@ -537,10 +645,18 @@ async def sync_import(
     import_id: str,
     request: Request,
     overwrite_manual: bool = False,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"imports:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many spreadsheet import requests. Wait briefly before retrying.",
+    )
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+        comm, _role = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )
         job = db.scalar(
             select(SpreadsheetImport).where(
                 SpreadsheetImport.id == import_id, SpreadsheetImport.community_id == comm.id
@@ -610,10 +726,12 @@ class TrustReportRequest(BaseModel):
 @router.get("/trust/overview")
 def trust_overview(
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return trust_service.get_trust_overview(db, comm.id)
 
 
@@ -621,10 +739,18 @@ def trust_overview(
 async def run_trust_check(
     player_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"trust_check:{member.id}"),
+        max_calls=25,
+        window_seconds=60,
+        detail="Too many trust check requests. Wait briefly before retrying.",
+    )
     with request_db_session(request) as db:
-        comm_id = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id")).id
+        comm_id = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0].id
     return await trust_service.run_trust_check_for_player(
         None,
         comm_id,
@@ -637,10 +763,12 @@ async def run_trust_check(
 def add_watchlist(
     payload: WatchlistAddRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return trust_service.add_watchlist_entry(
         db, comm.id, payload.community_player_id, payload.reason, payload.source_url
     )
@@ -651,10 +779,12 @@ def review_watchlist(
     entry_id: str,
     payload: WatchlistReviewRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return trust_service.review_watchlist_entry(
         db, comm.id, entry_id, payload.status, payload.review_note, payload.reviewed_by
     )
@@ -667,6 +797,12 @@ def add_trust_report(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"trust_reports:{member.id}"),
+        max_calls=15,
+        window_seconds=300,
+        detail="Too many trust reports submitted. Wait before submitting another.",
+    )
     comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
     return trust_service.add_community_trust_report(
         db, comm.id, payload.community_player_id, payload.summary, payload.source_url, "COMMUNITY_REPORT"
@@ -676,16 +812,18 @@ def add_trust_report(
 @router.post("/trust/refresh-watched")
 async def refresh_watched(
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"trust_refresh:{admin.id}"),
+        auth_service._client_key(request, f"trust_refresh:{member.id}"),
         max_calls=10,
         window_seconds=60,
         detail="Too many watchlist refresh requests. Try again shortly.",
     )
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+        comm, _role = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )
         comm_id = comm.id
         entries = db.scalars(
             select(WatchlistEntry).where(
@@ -742,7 +880,7 @@ def metrics_registry(_member: auth_service.Principal = Depends(auth_service.requ
 @router.get("/ops/overview")
 def operational_overview(
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_platform_admin),
     db: Session = Depends(get_db),
 ):
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
@@ -752,7 +890,7 @@ def operational_overview(
 @router.get("/ops/metrics")
 def operational_metrics(
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_platform_admin),
     db: Session = Depends(get_db),
 ):
     comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
@@ -769,7 +907,7 @@ def operational_metrics(
 async def analyze_demo(
     request: Request,
     file: UploadFile = File(...),
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    admin: auth_service.Principal = Depends(auth_service.require_platform_admin),
 ):
     auth_service.check_rate_limit(
         auth_service._client_key(request, f"demo_upload:{admin.id}"),
@@ -777,12 +915,25 @@ async def analyze_demo(
         window_seconds=300,
         detail="Too many demo uploads in 5 minutes. Wait briefly before retrying.",
     )
-    raw = await file.read()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > demo_service.MAX_DEMO_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Demo exceeds maximum upload size ({demo_service.MAX_DEMO_BYTES // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     return await demo_service.analyze_demo_upload(file.filename or "replay.dem", raw)
 
 
 @router.get("/settings/credentials")
-def list_credentials(_admin: auth_service.Principal = Depends(auth_service.require_admin)):
+def list_credentials(_admin: auth_service.Principal = Depends(auth_service.require_platform_admin)):
     if sys.platform == "win32":
         backend_label = "windows_dpapi_vault"
     elif (os.getenv("STACKFORGE_VAULT_KEY") or "").strip():

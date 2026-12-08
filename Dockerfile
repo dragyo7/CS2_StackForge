@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
+COPY backend/scripts ./scripts
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 RUN groupadd --system stackforge && \

@@ -71,9 +71,9 @@ export const CommunityHubView: React.FC<Props> = ({
   const [invMaxUses, setInvMaxUses] = useState('10');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // Redeem invite / link Steam
+  // Redeem invite / admin Steam link
   const [redeemCode, setRedeemCode] = useState('');
-  const [steamLinkInput, setSteamLinkInput] = useState(auth.user?.linked_steam_id64 || '');
+  const [memberSteamEdits, setMemberSteamEdits] = useState<Record<string, string>>({});
 
   const loadHub = async () => {
     try {
@@ -206,16 +206,30 @@ export const CommunityHubView: React.FC<Props> = ({
     }
   };
 
-  const handleLinkSteam = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUnlinkSteam = async () => {
     setBusyKey('link-steam');
     try {
-      const res = await api.linkMySteam(steamLinkInput.trim() || null);
+      await api.linkMySteam(null);
       await onCommunityChanged();
       await loadHub();
-      setBanner(res.linked_steam_id64 ? `Linked SteamID64 ${res.linked_steam_id64}.` : 'Cleared SteamID64 link.');
+      setBanner('Cleared SteamID64 link.');
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : 'Failed to link SteamID64.');
+      onError(err instanceof ApiError ? err.message : 'Failed to clear SteamID64 link.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAdminBindSteam = async (userId: string) => {
+    setBusyKey(`steam:${userId}`);
+    try {
+      const val = (memberSteamEdits[userId] ?? '').trim();
+      const res = await api.adminLinkUserSteam(userId, val || null);
+      await onCommunityChanged();
+      await loadHub();
+      setBanner(res.linked_steam_id64 ? `Bound SteamID64 ${res.linked_steam_id64}.` : 'Cleared member SteamID64 binding.');
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : 'Failed to bind member SteamID64.');
     } finally {
       setBusyKey(null);
     }
@@ -548,24 +562,16 @@ export const CommunityHubView: React.FC<Props> = ({
             </h3>
             <p className="small muted" style={{ margin: '0.2rem 0 0' }}>
               {canAdmin
-                ? 'Hosts & moderators can update any player availability for tonight’s 10-man.'
-                : 'Link your SteamID64 below to toggle your own lobby availability.'}
+                ? 'Hosts & moderators can update any player availability or bind verified SteamID64s below.'
+                : auth.user?.linked_steam_id64
+                  ? `Linked SteamID64: ${auth.user.linked_steam_id64} (host/OpenID verified) — toggle your availability below.`
+                  : 'Ask your community host/admin to bind your SteamID64 (or verify via Steam OpenID) to toggle your own availability.'}
             </p>
           </div>
-          {auth.authenticated && (
-            <form onSubmit={handleLinkSteam} className="row" style={{ gap: '0.35rem' }}>
-              <input
-                className="input mono"
-                aria-label="Link your SteamID64 or profile URL"
-                style={{ width: '220px', padding: '0.35rem 0.55rem', fontSize: '0.8rem' }}
-                placeholder="Your SteamID64 or /profiles/..."
-                value={steamLinkInput}
-                onChange={(e) => setSteamLinkInput(e.target.value)}
-              />
-              <button type="submit" className="btn btn-xs btn-primary" disabled={busyKey === 'link-steam'}>
-                Link My Steam
-              </button>
-            </form>
+          {auth.authenticated && auth.user?.linked_steam_id64 && (
+            <button type="button" className="btn btn-xs" disabled={busyKey === 'link-steam'} onClick={handleUnlinkSteam}>
+              Unlink My Steam ({auth.user.linked_steam_id64})
+            </button>
           )}
         </div>
 
@@ -739,23 +745,45 @@ export const CommunityHubView: React.FC<Props> = ({
             ) : (
               <div className="stack" style={{ gap: '0.35rem', maxHeight: '220px', overflowY: 'auto', marginBottom: '0.85rem' }}>
                 {(overview?.users || []).map((u: any) => (
-                  <div key={u.id} className="player-row" style={{ padding: '0.45rem 0.6rem' }}>
-                    <div>
-                      <strong className="small">{u.username}</strong>
-                      <div className="small muted">{u.email}</div>
+                  <div key={u.id} className="player-row" style={{ padding: '0.45rem 0.6rem', flexDirection: 'column', alignItems: 'stretch', gap: '0.35rem' }}>
+                    <div className="row-between">
+                      <div>
+                        <strong className="small">{u.username}</strong>
+                        <div className="small muted">
+                          {u.email} {u.linked_steam_id64 ? `• Steam: ${u.linked_steam_id64}` : ''}
+                        </div>
+                      </div>
+                      <select
+                        className="select"
+                        aria-label={`Role for ${u.username}`}
+                        style={{ width: 'auto', padding: '0.25rem 0.45rem', fontSize: '0.78rem' }}
+                        value={u.role}
+                        disabled={busyKey === `role:${u.id}`}
+                        onChange={(e) => handleRoleChange(u.id, e.target.value)}
+                      >
+                        <option value="MEMBER">Member</option>
+                        <option value="ADMIN">Moderator (Admin)</option>
+                        <option value="OWNER">Host (Owner)</option>
+                      </select>
                     </div>
-                    <select
-                      className="select"
-                      aria-label={`Role for ${u.username}`}
-                      style={{ width: 'auto', padding: '0.25rem 0.45rem', fontSize: '0.78rem' }}
-                      value={u.role}
-                      disabled={busyKey === `role:${u.id}`}
-                      onChange={(e) => handleRoleChange(u.id, e.target.value)}
-                    >
-                      <option value="MEMBER">Member</option>
-                      <option value="ADMIN">Moderator (Admin)</option>
-                      <option value="OWNER">Host (Owner)</option>
-                    </select>
+                    <div className="row" style={{ gap: '0.35rem' }}>
+                      <input
+                        className="input mono"
+                        aria-label={`SteamID64 for ${u.username}`}
+                        style={{ padding: '0.22rem 0.45rem', fontSize: '0.75rem' }}
+                        placeholder={u.linked_steam_id64 || 'Bind verified SteamID64...'}
+                        value={memberSteamEdits[u.id] ?? ''}
+                        onChange={(e) => setMemberSteamEdits((prev) => ({ ...prev, [u.id]: e.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        disabled={busyKey === `steam:${u.id}`}
+                        onClick={() => handleAdminBindSteam(u.id)}
+                      >
+                        Bind Steam
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

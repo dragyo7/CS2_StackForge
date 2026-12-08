@@ -114,12 +114,25 @@ def test_d4_sqlite_backup_tamper_detection_and_encrypted_restore(tmp_path: Path)
     with pytest.raises(FileExistsError):
         restore_db.restore_sqlite_backup(backup_path, restored_db, force=False)
 
-    # Checksum tampering detection rejects corrupted backup
-    corrupted = tmp_path / "corrupt.db"
-    corrupted.write_bytes(b"tampered-bytes")
+    # Checksum & size tampering detection reject corrupted backups (fail-closed)
+    bad_size = tmp_path / "corrupt_size.db"
+    bad_size.write_bytes(b"tampered-bytes")
     manifest = backup_path.with_name(f"{backup_path.name}.manifest.json")
+    with pytest.raises(ValueError, match="Size mismatch"):
+        restore_db.restore_sqlite_backup(bad_size, tmp_path / "out_size.db", manifest_file=manifest)
+
+    same_len = bytearray(backup_path.read_bytes())
+    same_len[0] ^= 0xFF
+    corrupted = tmp_path / "corrupt.db"
+    corrupted.write_bytes(bytes(same_len))
     with pytest.raises(ValueError, match="Checksum mismatch"):
         restore_db.restore_sqlite_backup(corrupted, tmp_path / "out.db", manifest_file=manifest)
+
+    # Missing manifest must fail closed
+    no_manifest_backup = tmp_path / "no_manifest.db"
+    no_manifest_backup.write_bytes(backup_path.read_bytes())
+    with pytest.raises(FileNotFoundError, match="Mandatory backup manifest missing"):
+        restore_db.restore_sqlite_backup(no_manifest_backup, tmp_path / "out2.db")
 
     # Encrypted backup + restore using STACKFORGE_VAULT_KEY
     with patch.dict("os.environ", {"STACKFORGE_VAULT_KEY": "test-vault-passphrase-2026"}):

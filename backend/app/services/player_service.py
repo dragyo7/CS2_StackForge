@@ -686,7 +686,7 @@ def to_players_out_batch(
                 confidence=0.0 if host_only_stats else norm.confidence,
                 strength_band="Restricted" if host_only_stats else norm.strength_band,
                 missing_sources=[] if host_only_stats else norm.missing_sources,
-                provider_statuses=[] if private_profile else snaps_by_pid.get(p.id, []),
+                provider_statuses=[] if (private_profile or host_only_stats) else snaps_by_pid.get(p.id, []),
                 aliases=[] if private_profile else aliases_by_pid.get(p.id, []),
                 external_identities=[] if private_profile else ext_by_pid.get(p.id, []),
                 latest_stats=None if host_only_stats else (stats_list[0] if stats_list else None),
@@ -891,19 +891,22 @@ def create_player(db: Session, community_id: str, payload: PlayerCreate, is_seed
             db.refresh(existing_cp)
             return to_player_out(db, existing_cp)
 
+    from app.services.trust_service import sanitize_safe_http_url
+
+    safe_avatar = sanitize_safe_http_url(payload.avatar_url) if payload.avatar_url else None
     if not global_player:
         global_player = Player(
             steam_id64=steam_id64,
             steam_profile_url=steam_url,
             vanity_name=vanity,
-            avatar_url=payload.avatar_url,
+            avatar_url=safe_avatar,
             identity_status=identity_status,
         )
         db.add(global_player)
         db.flush()
     else:
-        if payload.avatar_url and not global_player.avatar_url:
-            global_player.avatar_url = payload.avatar_url
+        if safe_avatar and not global_player.avatar_url:
+            global_player.avatar_url = safe_avatar
         if steam_url and not global_player.steam_profile_url:
             global_player.steam_profile_url = steam_url
         if vanity and not global_player.vanity_name:
@@ -953,6 +956,21 @@ def _get_cp_or_404(db: Session, community_id: str, community_player_id: str) -> 
     return cp
 
 
+def _ensure_shared_player_edit_allowed(db: Session, cp: CommunityPlayer) -> None:
+    other = db.scalar(
+        select(CommunityPlayer.id).where(
+            CommunityPlayer.player_id == cp.player_id,
+            CommunityPlayer.community_id != cp.community_id,
+            CommunityPlayer.is_active.is_(True),
+        )
+    )
+    if other:
+        raise HTTPException(
+            status_code=403,
+            detail="Global Steam identity and visibility settings are protected while shared with another active community.",
+        )
+
+
 def update_player(db: Session, community_id: str, community_player_id: str, payload: PlayerUpdate) -> PlayerOut:
     cp = _get_cp_or_404(db, community_id, community_player_id)
 
@@ -998,8 +1016,10 @@ def update_player(db: Session, community_id: str, community_player_id: str, payl
         cp.notes = payload.notes.strip() or None
 
     if payload.steam_id64 is not None or payload.steam_profile_url is not None:
+        _ensure_shared_player_edit_allowed(db, cp)
+        candidate_sid = payload.steam_id64 if payload.steam_id64 is not None else (None if payload.steam_profile_url else cp.player.steam_id64)
         sid, url, vanity, status = _resolve_steam_fields(
-            payload.steam_id64 if payload.steam_id64 is not None else cp.player.steam_id64,
+            candidate_sid,
             payload.steam_profile_url if payload.steam_profile_url is not None else cp.player.steam_profile_url,
         )
         if sid and sid != cp.player.steam_id64:
@@ -1014,7 +1034,10 @@ def update_player(db: Session, community_id: str, community_player_id: str, payl
             cp.player.identity_status = status
 
     if payload.avatar_url is not None:
-        cp.player.avatar_url = payload.avatar_url.strip() or None
+        _ensure_shared_player_edit_allowed(db, cp)
+        from app.services.trust_service import sanitize_safe_http_url
+
+        cp.player.avatar_url = sanitize_safe_http_url(payload.avatar_url) if payload.avatar_url.strip() else None
 
     db.commit()
     db.refresh(cp)
@@ -1117,7 +1140,8 @@ def update_card_settings(
         cp.card_tagline_variant += 1
     if payload.stats_visibility is not None:
         cp.stats_visibility = payload.stats_visibility
-    if payload.profile_visibility is not None:
+    if payload.profile_visibility is not None and payload.profile_visibility != cp.player.profile_visibility:
+        _ensure_shared_player_edit_allowed(db, cp)
         cp.player.profile_visibility = payload.profile_visibility
     db.commit()
     return get_player_profile(db, community_id, community_player_id)

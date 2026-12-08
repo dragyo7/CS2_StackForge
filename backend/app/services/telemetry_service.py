@@ -75,7 +75,11 @@ class TelemetryRegistry:
             self.total_requests += 1
             self.status_buckets[bucket] += 1
             self.latencies_ms.append(rounded_ms)
-            self.route_counts[f"{method.upper()} {safe_path}"] += 1
+            route_key = f"{method.upper()} {safe_path}"
+            if route_key in self.route_counts or len(self.route_counts) < 256:
+                self.route_counts[route_key] += 1
+            else:
+                self.route_counts[f"{method.upper()} [other]"] += 1
 
             if status_code in (401, 403):
                 self.auth_failures += 1

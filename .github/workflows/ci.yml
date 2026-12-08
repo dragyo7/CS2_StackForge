@@ -27,9 +27,9 @@ jobs:
           pip install -r requirements-dev.txt
           pip check
       - name: Lint (Ruff)
-        run: ruff check app tests
+        run: ruff check app tests scripts
       - name: Static security scan (Bandit)
-        run: bandit -r app -c pyproject.toml
+        run: bandit -r app scripts -c pyproject.toml
       - name: Dependency audit (pip-audit)
         run: pip-audit -r requirements.txt
       - name: Backend test suite (Pytest)

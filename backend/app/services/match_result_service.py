@@ -142,6 +142,11 @@ def record_match_result(
     played_at = payload.played_at or now
     existing = db.scalar(select(MatchResult).where(MatchResult.room_id == room.id))
 
+    from app.services.trust_service import sanitize_safe_http_url
+
+    safe_ext_url = sanitize_safe_http_url(payload.external_match_url) if payload.external_match_url else None
+    safe_demo_ref = payload.demo_reference.strip()[:300] if payload.demo_reference and payload.demo_reference.strip() else None
+
     if existing:
         if not payload.allow_moderator_correction:
             raise HTTPException(
@@ -157,8 +162,10 @@ def record_match_result(
         existing.team_a_score = payload.team_a_score
         existing.team_b_score = payload.team_b_score
         existing.winner_side = winner
-        existing.external_match_url = payload.external_match_url
-        existing.demo_reference = payload.demo_reference
+        if payload.external_match_url is not None:
+            existing.external_match_url = safe_ext_url
+        if payload.demo_reference is not None:
+            existing.demo_reference = safe_demo_ref
         existing.result_source = payload.result_source
         existing.validation_status = "CONFIRMED"
         existing.notes = payload.notes.strip() if payload.notes else None
@@ -175,8 +182,8 @@ def record_match_result(
             team_a_score=payload.team_a_score,
             team_b_score=payload.team_b_score,
             winner_side=winner,
-            external_match_url=payload.external_match_url,
-            demo_reference=payload.demo_reference,
+            external_match_url=safe_ext_url,
+            demo_reference=safe_demo_ref,
             result_source=payload.result_source,
             validation_status="CONFIRMED",
             model_version=prop.algorithm_version,
@@ -188,7 +195,7 @@ def record_match_result(
         )
         db.add(res_row)
 
-    room.status = "ANALYZED" if payload.demo_reference else "RESULT_RECORDED"
+    room.status = "ANALYZED" if res_row.demo_reference else "RESULT_RECORDED"
     room.version += 1
     db.add(
         AuditEvent(
@@ -219,7 +226,13 @@ def void_match_result(db: Session, community_id: str, room_id: str, reason: str,
     res = db.scalar(select(MatchResult).where(MatchResult.room_id == room_id, MatchResult.community_id == community_id))
     if not res:
         raise HTTPException(status_code=404, detail="Match result not found for this room.")
+    if res.validation_status == "VOIDED":
+        raise HTTPException(status_code=409, detail="Match result is already voided.")
+    room = db.scalar(select(MatchRoom).where(MatchRoom.id == room_id, MatchRoom.community_id == community_id))
     res.validation_status = "VOIDED"
+    if room and room.status in ("RESULT_RECORDED", "ANALYZED", "PLAYED"):
+        room.status = "FINALIZED"
+        room.version += 1
     db.add(
         AuditEvent(
             community_id=community_id,
@@ -325,6 +338,8 @@ def record_match_player_stats(
     res = db.scalar(select(MatchResult).where(MatchResult.room_id == room_id, MatchResult.community_id == community_id))
     if not res:
         raise HTTPException(status_code=404, detail="Record a match result before submitting player scoreboard stats.")
+    if res.validation_status == "VOIDED":
+        raise HTTPException(status_code=409, detail="Cannot record scoreboard stats for a VOIDED match result.")
     snap = json.loads(res.lineup_snapshot_json)
     side_by_id: dict[str, tuple[str, str]] = {}
     for side_key, side_label in (("team_a", "A"), ("team_b", "B")):
@@ -428,11 +443,7 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
     cps = db.scalars(
         select(CommunityPlayer)
         .options(joinedload(CommunityPlayer.player))
-        .where(
-            CommunityPlayer.community_id == community_id,
-            CommunityPlayer.is_active.is_(True),
-            CommunityPlayer.is_archived.is_(False),
-        )
+        .where(CommunityPlayer.community_id == community_id)
     ).all()
     cp_map = {cp.id: cp for cp in cps}
 
@@ -442,7 +453,8 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
     def _slot(pid: str, display_name: str, steam_id64: str | None) -> dict:
         if pid not in stats:
             cp = cp_map.get(pid)
-            hide_private = (not viewer_is_admin) and cp is not None and cp.player.profile_visibility == "PRIVATE"
+            # Fail CLOSED for missing/purged or archived PRIVATE profiles.
+            hide_private = (not viewer_is_admin) and (cp is None or cp.player.profile_visibility == "PRIVATE")
             stats[pid] = {
                 "community_player_id": pid,
                 "display_name": cp.display_name if cp else display_name,
@@ -538,21 +550,42 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
         if mvp and mvp.get("community_player_id") in stats:
             stats[mvp["community_player_id"]]["mvp_count"] += 1
 
+        def _is_hidden_player(pid: str) -> bool:
+            if viewer_is_admin:
+                return False
+            cp = cp_map.get(pid)
+            return cp is None or cp.player.profile_visibility == "PRIVATE" or cp.stats_visibility == "HOST_ONLY"
+
         def _redact_team(members: list[dict], deltas: dict[str, float] = match_deltas) -> list[dict]:
             out = []
             for m in members:
-                cp = cp_map.get(m.get("id", ""))
-                hide_priv = (not viewer_is_admin) and cp is not None and cp.player.profile_visibility == "PRIVATE"
+                mid = m.get("id", "")
+                cp = cp_map.get(mid)
+                hide_priv = (not viewer_is_admin) and (cp is None or cp.player.profile_visibility == "PRIVATE")
+                hide_stats = hide_priv or ((not viewer_is_admin) and cp is not None and cp.stats_visibility == "HOST_ONLY")
                 out.append(
                     {
                         "id": m.get("id"),
                         "display_name": m.get("display_name"),
                         "steam_id64": None if hide_priv else m.get("steam_id64"),
                         "primary_role": m.get("primary_role"),
-                        "elo_delta": deltas.get(m.get("id", ""), 0.0),
+                        "elo_delta": None if hide_stats else deltas.get(mid, 0.0),
                     }
                 )
             return out
+
+        safe_mvp = mvp
+        if mvp and _is_hidden_player(mvp.get("community_player_id", "")):
+            safe_mvp = {
+                "community_player_id": mvp.get("community_player_id"),
+                "display_name": mvp.get("display_name"),
+                "rationale": "Scoreboard details restricted to hosts/admins.",
+            }
+        safe_summaries = [
+            s
+            for s in pstats_bundle.get("player_stats", [])
+            if not _is_hidden_player(s.get("community_player_id", ""))
+        ]
 
         recent_matches.append(
             {
@@ -568,8 +601,8 @@ def get_community_standings(db: Session, community_id: str, *, viewer_is_admin: 
                 "played_at": r.played_at.isoformat(),
                 "team_a": _redact_team(team_a),
                 "team_b": _redact_team(team_b),
-                "mvp": mvp,
-                "player_summaries": pstats_bundle.get("player_stats", []),
+                "mvp": safe_mvp,
+                "player_summaries": safe_summaries,
             }
         )
 

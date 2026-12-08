@@ -99,15 +99,15 @@ async def test_b1_provider_retry_backoff_and_bulk_controlled_concurrency(tmp_pat
 
         active_now = 0
         max_seen = 0
+        cp_ids_seen: list[str] = []
 
-        async def _fake_refresh(db_arg, cid, cpid, force=False, **kwargs):
+        async def _fake_refresh_ok(db_arg, cid, cpid, force=False, **kwargs):
             nonlocal active_now, max_seen
             active_now += 1
             max_seen = max(max_seen, active_now)
+            cp_ids_seen.append(cpid)
             await asyncio.sleep(0.05)
             active_now -= 1
-            if cpid.endswith("1"):
-                raise RuntimeError("simulated single-player provider crash")
             with SessionLocal() as s:
                 prof = player_service.get_player_profile(s, cid, cpid)
             return player_service.RefreshProfileResponse(
@@ -121,7 +121,7 @@ async def test_b1_provider_retry_backoff_and_bulk_controlled_concurrency(tmp_pat
                 ],
             )
 
-        with patch("app.services.player_service.refresh_player_profile", side_effect=_fake_refresh):
+        with patch("app.services.player_service.refresh_player_profile", side_effect=_fake_refresh_ok):
             bulk_res = await player_service.refresh_all_players(
                 None,
                 comm_id,
@@ -132,6 +132,29 @@ async def test_b1_provider_retry_backoff_and_bulk_controlled_concurrency(tmp_pat
         assert bulk_res["total"] == 4
         assert max_seen == 2
         assert all(item["status"] == "SUCCESS" for item in bulk_res["results"])
+
+        # Deterministic failure-isolation check on a specific player ID (never random UUID suffix)
+        target_fail_id = cp_ids_seen[0]
+
+        async def _fake_refresh_one_fails(db_arg, cid, cpid, force=False, **kwargs):
+            if cpid == target_fail_id:
+                raise RuntimeError("simulated single-player provider crash")
+            return await _fake_refresh_ok(db_arg, cid, cpid, force=force, **kwargs)
+
+        with patch("app.services.player_service.refresh_player_profile", side_effect=_fake_refresh_one_fails):
+            isolated_res = await player_service.refresh_all_players(
+                None,
+                comm_id,
+                force=True,
+                session_factory=SessionLocal,
+                max_concurrency=2,
+            )
+        assert isolated_res["total"] == 4
+        failed_items = [r for r in isolated_res["results"] if r["status"] == "FAILED"]
+        ok_items = [r for r in isolated_res["results"] if r["status"] == "SUCCESS"]
+        assert len(failed_items) == 1
+        assert len(ok_items) == 3
+        assert failed_items[0]["id"] == target_fail_id
     finally:
         engine.dispose()
 
@@ -255,11 +278,19 @@ def test_b4_communities_invites_roles_and_availability_permissions(tmp_path: Pat
                 == 403
             )
 
-            # Link MemberOne to p1's SteamID64
-            link_res = client.patch(
+            # Unverified self-service Steam claim MUST be rejected (403); host binds verified SteamID64
+            unverified_self = client.patch(
                 "/api/auth/me/steam",
                 json={"steam_input": "76561198000077701"},
                 headers=m1_hdr,
+            )
+            assert unverified_self.status_code == 403
+
+            m1_user_id = m1_res.json()["user"]["id"]
+            link_res = client.put(
+                f"/api/auth/users/{m1_user_id}/steam",
+                json={"steam_input": "76561198000077701"},
+                headers=owner_hdr,
             )
             assert link_res.status_code == 200
             assert link_res.json()["linked_steam_id64"] == "76561198000077701"

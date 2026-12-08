@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models import Community, CommunityInvite, CommunityMembership, CommunityPlayer, User
@@ -35,28 +35,67 @@ def normalize_invite_role(raw_role: str | None) -> str:
     return up
 
 
+def resolve_community_context(
+    db: Session,
+    principal: auth_service.Principal | None = None,
+    community_id: str | None = None,
+    *,
+    require_admin: bool = False,
+    require_owner: bool = False,
+) -> tuple[Community, str]:
+    """
+    Resolves target community and strictly derives authorization from the caller's
+    CommunityMembership role inside that community (never granting cross-community admin/owner access).
+    """
+    default_comm = player_service.get_or_create_default_community(db)
+    if community_id and community_id.strip():
+        comm = db.scalar(select(Community).where(Community.id == community_id.strip()))
+        if not comm:
+            raise HTTPException(status_code=404, detail="Community not found.")
+    else:
+        comm = default_comm
+
+    if principal is None or principal.is_local_dev_bypass:
+        return comm, "OWNER"
+
+    mem = db.scalar(
+        select(CommunityMembership).where(
+            CommunityMembership.community_id == comm.id,
+            CommunityMembership.user_id == principal.id,
+        )
+    )
+    if mem:
+        eff_role = mem.role.upper()
+    else:
+        # Backward compatibility ONLY for pre-membership legacy accounts accessing default community.
+        any_mem_id = db.scalar(
+            select(CommunityMembership.id).where(CommunityMembership.user_id == principal.id).limit(1)
+        )
+        if comm.id == default_comm.id and any_mem_id is None:
+            eff_role = principal.role.upper()
+        else:
+            raise HTTPException(status_code=403, detail="You are not a member of this private community.")
+
+    if eff_role == "HOST":
+        eff_role = "OWNER"
+    elif eff_role == "MODERATOR":
+        eff_role = "ADMIN"
+
+    if require_owner and eff_role != "OWNER":
+        raise HTTPException(status_code=403, detail="Community OWNER privileges required for this action.")
+    if require_admin and eff_role not in auth_service.ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Community owner or admin privileges required for this action.")
+
+    return comm, eff_role
+
+
 def resolve_active_community(
     db: Session,
     principal: auth_service.Principal | None = None,
     community_id: str | None = None,
 ) -> Community:
-    """Resolves the requested community (if authorized) or falls back to the default community."""
-    if community_id and community_id.strip():
-        comm = db.scalar(select(Community).where(Community.id == community_id.strip()))
-        if not comm:
-            raise HTTPException(status_code=404, detail="Community not found.")
-        if principal and not principal.is_local_dev_bypass and not principal.is_owner:
-            if comm.slug != player_service.DEFAULT_COMMUNITY_SLUG:
-                mem = db.scalar(
-                    select(CommunityMembership).where(
-                        CommunityMembership.community_id == comm.id,
-                        CommunityMembership.user_id == principal.id,
-                    )
-                )
-                if not mem:
-                    raise HTTPException(status_code=403, detail="You are not a member of this private community.")
-        return comm
-    return player_service.get_or_create_default_community(db)
+    comm, _role = resolve_community_context(db, principal, community_id)
+    return comm
 
 
 def list_communities_for_principal(db: Session, principal: auth_service.Principal) -> list[dict[str, Any]]:
@@ -79,9 +118,10 @@ def list_communities_for_principal(db: Session, principal: auth_service.Principa
     out: list[dict[str, Any]] = []
     for c in all_comms:
         mem = memberships.get(c.id)
-        if not principal.is_local_dev_bypass and not principal.is_owner:
-            if c.id != default_comm.id and mem is None:
+        if not principal.is_local_dev_bypass:
+            if mem is None and not (c.id == default_comm.id and len(memberships) == 0):
                 continue
+        eff_role = mem.role.upper() if mem else (principal.role.upper() if principal.is_local_dev_bypass or len(memberships) == 0 else "MEMBER")
         out.append(
             {
                 "id": c.id,
@@ -90,7 +130,7 @@ def list_communities_for_principal(db: Session, principal: auth_service.Principa
                 "visibility": c.visibility,
                 "description": c.description,
                 "active_players": int(counts.get(c.id, 0)),
-                "effective_role": mem.role if mem else principal.role,
+                "effective_role": eff_role,
                 "created_at": c.created_at,
             }
         )
@@ -195,14 +235,18 @@ def create_invite(
     community_id: str,
     actor: auth_service.Principal,
     *,
+    actor_effective_role: str = "MEMBER",
     label: str | None = None,
     target_role: str = "MEMBER",
     max_uses: int = 10,
     expires_in_hours: int | None = 168,
 ) -> dict[str, Any]:
     role = normalize_invite_role(target_role)
-    if role == "OWNER" and not actor.is_owner:
-        raise HTTPException(status_code=403, detail="Only an OWNER / Host can issue OWNER invitations.")
+    eff = "OWNER" if actor.is_local_dev_bypass else actor_effective_role.upper()
+    if eff not in auth_service.ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Community admin or OWNER privileges required to issue invitations.")
+    if role == "OWNER" and eff not in ("OWNER", "HOST"):
+        raise HTTPException(status_code=403, detail="Only a community OWNER / Host can issue OWNER invitations.")
 
     code = f"SF-{secrets.token_urlsafe(8).replace('-', '').replace('_', '')[:10].upper()}"
     expires_at = (
@@ -253,7 +297,13 @@ def revoke_invite(db: Session, community_id: str, invite_id: str) -> dict[str, A
     return _invite_to_dict(inv)
 
 
-def redeem_invite_for_user(db: Session, invite_code: str, user: User) -> dict[str, Any]:
+def redeem_invite_for_user(
+    db: Session,
+    invite_code: str,
+    user: User,
+    *,
+    auto_commit: bool = True,
+) -> dict[str, Any]:
     clean_code = invite_code.strip()
     inv = db.scalar(select(CommunityInvite).where(CommunityInvite.invite_code == clean_code))
     if not inv:
@@ -270,6 +320,19 @@ def redeem_invite_for_user(db: Session, invite_code: str, user: User) -> dict[st
     if not comm:
         raise HTTPException(status_code=404, detail="Target community no longer exists.")
 
+    # Atomic conditional increment prevents concurrent invite overuse past max_uses.
+    res_upd = db.execute(
+        update(CommunityInvite)
+        .where(
+            CommunityInvite.id == inv.id,
+            CommunityInvite.revoked.is_(False),
+            CommunityInvite.uses_count < CommunityInvite.max_uses,
+        )
+        .values(uses_count=CommunityInvite.uses_count + 1)
+    )
+    if res_upd.rowcount != 1:
+        raise HTTPException(status_code=410, detail="This invite code has reached its maximum uses.")
+
     existing = db.scalar(
         select(CommunityMembership).where(
             CommunityMembership.community_id == comm.id,
@@ -284,8 +347,10 @@ def redeem_invite_for_user(db: Session, invite_code: str, user: User) -> dict[st
     else:
         db.add(CommunityMembership(community_id=comm.id, user_id=user.id, role=inv.target_role))
 
-    inv.uses_count += 1
-    db.commit()
+    if auto_commit:
+        db.commit()
+    else:
+        db.flush()
     return {
         "community_id": comm.id,
         "community_name": comm.name,
@@ -294,7 +359,16 @@ def redeem_invite_for_user(db: Session, invite_code: str, user: User) -> dict[st
     }
 
 
-def get_community_overview(db: Session, community: Community, principal: auth_service.Principal) -> dict[str, Any]:
+def get_community_overview(
+    db: Session,
+    community: Community,
+    principal: auth_service.Principal,
+    *,
+    effective_role: str = "MEMBER",
+) -> dict[str, Any]:
+    eff = "OWNER" if principal.is_local_dev_bypass else effective_role.upper()
+    is_admin = eff in auth_service.ADMIN_ROLES
+    is_owner = eff in ("OWNER", "HOST")
     cps = db.scalars(
         select(CommunityPlayer).where(
             CommunityPlayer.community_id == community.id,
@@ -322,11 +396,11 @@ def get_community_overview(db: Session, community: Community, principal: auth_se
         "viewer": {
             "id": principal.id,
             "username": principal.username,
-            "role": principal.role,
-            "is_admin": principal.is_admin,
-            "is_owner": principal.is_owner,
+            "role": eff,
+            "is_admin": is_admin,
+            "is_owner": is_owner,
             "linked_steam_id64": principal.linked_steam_id64,
         },
-        "invites": list_invites(db, community.id) if principal.is_admin else [],
-        "users": auth_service.list_users_for_admin(db) if principal.is_admin else [],
+        "invites": list_invites(db, community.id) if is_admin else [],
+        "users": auth_service.list_users_for_community(db, community.id) if is_admin else [],
     }

@@ -127,6 +127,57 @@ def _redact_input_snapshot(
     return redacted
 
 
+def _redact_explanation(
+    explanation: dict[str, Any],
+    raw_snap: list[dict[str, Any]],
+    hydrated_by_cp_id: dict[str, Any],
+    viewer_is_admin: bool,
+) -> dict[str, Any]:
+    if viewer_is_admin:
+        return explanation
+    restricted_ids: set[str] = set()
+    for item in raw_snap:
+        pid = item.get("id")
+        if not pid:
+            continue
+        cp_out = hydrated_by_cp_id.get(pid)
+        if cp_out is None or cp_out.profile_visibility == "PRIVATE" or cp_out.stats_visibility == "HOST_ONLY":
+            restricted_ids.add(pid)
+    if not restricted_ids:
+        return explanation
+
+    out = dict(explanation)
+    contribs = out.get("player_contributions")
+    if isinstance(contribs, list):
+        safe_contribs = []
+        for entry in contribs:
+            if not isinstance(entry, dict):
+                continue
+            eid = entry.get("id") or entry.get("community_player_id")
+            if eid in restricted_ids:
+                safe_contribs.append(
+                    {
+                        **entry,
+                        "normalized_strength": None,
+                        "premier_rating": None,
+                        "faceit_elo": None,
+                        "leetify_rating": None,
+                        "aim_rating": None,
+                        "utility_rating": None,
+                        "note": "Stats restricted to community hosts/admins.",
+                    }
+                )
+            else:
+                safe_contribs.append(entry)
+        out["player_contributions"] = safe_contribs
+
+    if "aim_utility_comparison" in out:
+        out["aim_utility_comparison"] = "Aim/utility averages hidden because lineup includes restricted player visibility."
+    if "rating_comparison" in out:
+        out["rating_comparison"] = "Rating breakdown restricted because lineup includes HOST_ONLY or PRIVATE profiles."
+    return out
+
+
 def _to_proposal_out(
     gen: TeamGeneration,
     hydrated_by_cp_id: dict[str, Any] | None = None,
@@ -134,7 +185,10 @@ def _to_proposal_out(
     viewer_is_admin: bool = True,
 ) -> ProposalOut:
     raw_snap = json.loads(gen.input_snapshot_json)
-    safe_snap = _redact_input_snapshot(raw_snap, hydrated_by_cp_id or {}, viewer_is_admin)
+    safe_map = hydrated_by_cp_id or {}
+    safe_snap = _redact_input_snapshot(raw_snap, safe_map, viewer_is_admin)
+    raw_exp = json.loads(gen.explanation_json)
+    safe_exp = _redact_explanation(raw_exp, raw_snap, safe_map, viewer_is_admin)
     return ProposalOut(
         id=gen.id,
         room_id=gen.room_id,
@@ -153,7 +207,7 @@ def _to_proposal_out(
         strength_diff=gen.strength_diff,
         objective_score=gen.objective_score,
         objective_components=json.loads(gen.objective_components_json),
-        explanation=json.loads(gen.explanation_json),
+        explanation=safe_exp,
         alternatives=[ProposalAlternativeOut(**a) for a in json.loads(gen.alternatives_json)],
         input_snapshot=safe_snap,
         constraints_snapshot=json.loads(gen.constraints_snapshot_json),
@@ -176,6 +230,36 @@ def _to_proposal_out(
     )
 
 
+def _build_redacted_discord_text(
+    raw_text: str,
+    team_a: list[dict[str, Any]],
+    team_b: list[dict[str, Any]],
+    *,
+    viewer_is_admin: bool,
+) -> str:
+    if viewer_is_admin:
+        return raw_text
+    has_hidden = any(
+        item.get("normalized_strength") is None
+        for item in (*team_a, *team_b)
+    )
+    if not has_hidden:
+        return raw_text
+    lines = [
+        "**StackForge 5v5 — Finalized Lineup** (Restricted Visibility Mode)",
+        "Map: Random (Active Pool — no map picker)",
+        "",
+        "**TEAM A**",
+        *[f"- {p.get('display_name', 'Player')}{' [' + p['primary_role'] + ']' if p.get('primary_role') else ''}" for p in team_a],
+        "",
+        "**TEAM B**",
+        *[f"- {p.get('display_name', 'Player')}{' [' + p['primary_role'] + ']' if p.get('primary_role') else ''}" for p in team_b],
+        "",
+        "Stats & ratings omitted due to HOST_ONLY or PRIVATE player visibility.",
+    ]
+    return "\n".join(lines)
+
+
 def _to_finalized_out(
     fin: FinalizedLineup,
     prop: TeamGeneration,
@@ -184,8 +268,15 @@ def _to_finalized_out(
     viewer_is_admin: bool = True,
 ) -> FinalizedLineupOut:
     snap = json.loads(fin.lineup_snapshot_json)
-    team_a = _redact_input_snapshot(snap["team_a"], hydrated_by_cp_id or {}, viewer_is_admin)
-    team_b = _redact_input_snapshot(snap["team_b"], hydrated_by_cp_id or {}, viewer_is_admin)
+    safe_map = hydrated_by_cp_id or {}
+    team_a = _redact_input_snapshot(snap["team_a"], safe_map, viewer_is_admin)
+    team_b = _redact_input_snapshot(snap["team_b"], safe_map, viewer_is_admin)
+    safe_discord = _build_redacted_discord_text(
+        fin.discord_text,
+        team_a,
+        team_b,
+        viewer_is_admin=viewer_is_admin,
+    )
     return FinalizedLineupOut(
         id=fin.id,
         room_id=fin.room_id,
@@ -197,7 +288,7 @@ def _to_finalized_out(
         team_a_strength=snap["team_a_strength"],
         team_b_strength=snap["team_b_strength"],
         strength_diff=snap["strength_diff"],
-        discord_text=fin.discord_text,
+        discord_text=safe_discord,
         finalized_by=fin.finalized_by,
         finalized_at=fin.finalized_at,
     )
@@ -928,6 +1019,27 @@ def add_feedback(
     gen = next((p for p in room.proposals if p.id == generation_id), None)
     if not gen:
         raise HTTPException(status_code=404, detail="Proposal not found.")
+
+    if payload.community_player_id:
+        valid_cp = db.scalar(
+            select(CommunityPlayer.id).where(
+                CommunityPlayer.id == payload.community_player_id,
+                CommunityPlayer.community_id == community_id,
+                CommunityPlayer.is_active.is_(True),
+            )
+        )
+        if not valid_cp:
+            raise HTTPException(status_code=422, detail="community_player_id does not belong to this community.")
+    if payload.target_player_id:
+        valid_tp = db.scalar(
+            select(CommunityPlayer.id).where(
+                CommunityPlayer.id == payload.target_player_id,
+                CommunityPlayer.community_id == community_id,
+                CommunityPlayer.is_active.is_(True),
+            )
+        )
+        if not valid_tp:
+            raise HTTPException(status_code=422, detail="target_player_id does not belong to this community.")
 
     fb = GenerationFeedback(
         room_id=room.id,

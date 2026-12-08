@@ -34,18 +34,20 @@ def list_rooms(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return room_service.list_rooms(db, comm.id, viewer_is_admin=member.is_admin)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return room_service.list_rooms(db, comm.id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES))
 
 
 @router.post("/rooms", response_model=MatchRoomOut, status_code=201)
 def create_room(
     payload: MatchRoomCreate,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.create_room(db, comm.id, payload.title)
 
 
@@ -56,8 +58,8 @@ def get_room(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return room_service.get_room(db, comm.id, room_id, viewer_is_admin=member.is_admin)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return room_service.get_room(db, comm.id, room_id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES))
 
 
 @router.put("/rooms/{room_id}/roster", response_model=MatchRoomOut)
@@ -65,10 +67,12 @@ def set_roster(
     room_id: str,
     payload: RoomRosterUpdate,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.set_room_roster(db, comm.id, room_id, payload.community_player_ids)
 
 
@@ -77,10 +81,12 @@ def replace_player(
     room_id: str,
     payload: RoomSlotReplace,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.replace_room_player(db, comm.id, room_id, payload.remove_player_id, payload.add_player_id)
 
 
@@ -90,10 +96,12 @@ def lock_player(
     player_id: str,
     payload: LockPlayerRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.set_player_lock(db, comm.id, room_id, player_id, payload.locked_team)
 
 
@@ -102,10 +110,12 @@ def add_constraint(
     room_id: str,
     payload: PairConstraintCreate,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.add_pair_constraint(db, comm.id, room_id, payload)
 
 
@@ -114,10 +124,12 @@ def remove_constraint(
     room_id: str,
     constraint_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.remove_pair_constraint(db, comm.id, room_id, constraint_id)
 
 
@@ -125,16 +137,18 @@ def remove_constraint(
 async def run_room_preflight(
     room_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"room_preflight:{admin.id}"),
+        auth_service._client_key(request, f"room_preflight:{member.id}"),
         max_calls=20,
         window_seconds=60,
         detail="Too many preflight requests. Wait briefly before retrying.",
     )
     with request_db_session(request) as db:
-        comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+        comm = community_service.resolve_community_context(
+            db, member, request.headers.get("X-Community-Id"), require_admin=True
+        )[0]
         room = room_service.get_room(db, comm.id, room_id)
         comm_id = comm.id
         ids = [entry.player.id for entry in room.roster]
@@ -151,16 +165,18 @@ def generate_teams(
     room_id: str,
     payload: GenerateRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"room_generate:{admin.id}"),
+        auth_service._client_key(request, f"room_generate:{member.id}"),
         max_calls=40,
         window_seconds=60,
         detail="Too many team generation requests. Wait briefly before retrying.",
     )
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.generate_proposal(
         db, comm.id, room_id, seed=payload.seed, is_regenerate=False, force_cycle=payload.force_cycle
     )
@@ -171,16 +187,18 @@ def regenerate_teams(
     room_id: str,
     payload: GenerateRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"room_generate:{admin.id}"),
+        auth_service._client_key(request, f"room_generate:{member.id}"),
         max_calls=40,
         window_seconds=60,
         detail="Too many team regeneration requests. Wait briefly before retrying.",
     )
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.generate_proposal(
         db, comm.id, room_id, seed=payload.seed, is_regenerate=True, force_cycle=payload.force_cycle
     )
@@ -203,10 +221,12 @@ def commit_swap(
     room_id: str,
     payload: SwapCommitRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.commit_swap(db, comm.id, room_id, payload)
 
 
@@ -216,10 +236,12 @@ def adopt_alternative(
     generation_id: str,
     payload: AdoptAlternativeRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ) -> MatchRoomOut:
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.adopt_alternative(db, comm.id, room_id, generation_id, payload.partition_key)
 
 
@@ -228,10 +250,12 @@ def restore_proposal(
     room_id: str,
     generation_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.restore_proposal(db, comm.id, room_id, generation_id)
 
 
@@ -244,9 +268,15 @@ def add_feedback(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
+    auth_service.check_rate_limit(
+        auth_service._client_key(request, f"feedback_add:{member.id}"),
+        max_calls=20,
+        window_seconds=60,
+        detail="Too many feedback requests. Wait briefly before retrying.",
+    )
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
     return room_service.add_feedback(
-        db, comm.id, room_id, generation_id, payload, viewer_is_admin=member.is_admin
+        db, comm.id, room_id, generation_id, payload, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES)
     )
 
 
@@ -256,10 +286,12 @@ def resolve_feedback(
     feedback_id: str,
     payload: FeedbackResolve,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.resolve_feedback(db, comm.id, room_id, feedback_id, payload)
 
 
@@ -268,10 +300,12 @@ def finalize_room(
     room_id: str,
     payload: FinalizeRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.finalize_room(db, comm.id, room_id, payload)
 
 
@@ -279,10 +313,12 @@ def finalize_room(
 def reopen_room(
     room_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return room_service.reopen_room(db, comm.id, room_id)
 
 
@@ -290,10 +326,12 @@ def reopen_room(
 def mark_played(
     room_id: str,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     match_result_service.mark_room_played(db, comm.id, room_id)
     return room_service.get_room(db, comm.id, room_id)
 
@@ -303,10 +341,12 @@ def record_result(
     room_id: str,
     payload: MatchResultCreate,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     match_result_service.record_match_result(db, comm.id, room_id, payload)
     return room_service.get_room(db, comm.id, room_id)
 
@@ -342,11 +382,13 @@ def void_result(
     room_id: str,
     payload: VoidResultRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
-    return match_result_service.void_match_result(db, comm.id, room_id, payload.reason, actor=admin.username)
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
+    return match_result_service.void_match_result(db, comm.id, room_id, payload.reason, actor=member.username)
 
 
 @router.post("/rooms/{room_id}/player-stats")
@@ -354,16 +396,18 @@ def submit_match_player_stats(
     room_id: str,
     payload: MatchPlayerStatsSubmit,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return match_result_service.record_match_player_stats(
         db,
         comm.id,
         room_id,
         [item.model_dump() for item in payload.player_stats],
-        actor=admin.username,
+        actor=member.username,
         source=payload.source,
     )
 
@@ -372,18 +416,20 @@ def submit_match_player_stats(
 def adjust_community_elo(
     payload: EloAdjustRequest,
     request: Request,
-    admin: auth_service.Principal = Depends(auth_service.require_admin),
+    member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
     auth_service.check_rate_limit(
-        auth_service._client_key(request, f"elo_adjust:{admin.id}"),
+        auth_service._client_key(request, f"elo_adjust:{member.id}"),
         max_calls=30,
         window_seconds=60,
         detail="Too many Elo adjustment requests. Wait briefly before retrying.",
     )
-    comm = community_service.resolve_active_community(db, admin, request.headers.get("X-Community-Id"))
+    comm, _role = community_service.resolve_community_context(
+        db, member, request.headers.get("X-Community-Id"), require_admin=True
+    )
     return match_result_service.record_moderator_elo_adjustment(
-        db, comm.id, payload.community_player_id, payload.delta, payload.reason, actor=admin.username
+        db, comm.id, payload.community_player_id, payload.delta, payload.reason, actor=member.username
     )
 
 
@@ -393,8 +439,10 @@ def community_chemistry(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return intelligence_service.compute_community_chemistry(db, comm.id)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return intelligence_service.compute_community_chemistry(
+        db, comm.id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES)
+    )
 
 
 @router.get("/community/matches")
@@ -403,8 +451,10 @@ def community_matches(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return match_result_service.get_community_matches(db, comm.id, viewer_is_admin=member.is_admin)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return match_result_service.get_community_matches(
+        db, comm.id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES)
+    )
 
 
 @router.get("/standings/community")
@@ -413,8 +463,10 @@ def community_standings(
     member: auth_service.Principal = Depends(auth_service.require_member),
     db: Session = Depends(get_db),
 ):
-    comm = community_service.resolve_active_community(db, member, request.headers.get("X-Community-Id"))
-    return match_result_service.get_community_standings(db, comm.id, viewer_is_admin=member.is_admin)
+    comm, eff_role = community_service.resolve_community_context(db, member, request.headers.get("X-Community-Id"))
+    return match_result_service.get_community_standings(
+        db, comm.id, viewer_is_admin=(eff_role in auth_service.ADMIN_ROLES)
+    )
 
 
 @router.get("/lineups/{share_slug}")

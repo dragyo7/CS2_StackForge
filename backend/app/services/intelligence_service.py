@@ -256,6 +256,7 @@ def compute_community_chemistry(
     community_id: str,
     *,
     player_id_filter: str | None = None,
+    viewer_is_admin: bool = True,
 ) -> dict[str, Any]:
     """
     Computes observed teammate chemistry strictly from historical community 5v5 MatchResult rows.
@@ -271,12 +272,16 @@ def compute_community_chemistry(
     ).all()
 
     cps = db.scalars(
-        select(CommunityPlayer).where(
-            CommunityPlayer.community_id == community_id,
-            CommunityPlayer.is_active.is_(True),
-        )
+        select(CommunityPlayer)
+        .options(joinedload(CommunityPlayer.player))
+        .where(CommunityPlayer.community_id == community_id)
     ).all()
     name_by_id = {cp.id: cp.display_name for cp in cps}
+    hidden_ids: set[str] = set()
+    if not viewer_is_admin:
+        for cp in cps:
+            if cp.player.profile_visibility == "PRIVATE" or cp.stats_visibility == "HOST_ONLY":
+                hidden_ids.add(cp.id)
 
     pair_stats: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -294,6 +299,8 @@ def compute_community_chemistry(
             for i in range(len(ids)):
                 for j in range(i + 1, len(ids)):
                     a, b = sorted((ids[i], ids[j]))
+                    if not viewer_is_admin and (a in hidden_ids or b in hidden_ids or a not in name_by_id or b not in name_by_id):
+                        continue
                     if player_id_filter and player_id_filter not in (a, b):
                         continue
                     rec = pair_stats.setdefault(

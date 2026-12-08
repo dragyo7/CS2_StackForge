@@ -134,9 +134,21 @@ def parse_csv_bytes(raw_bytes: bytes) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def parse_xlsx_bytes(raw_bytes: bytes) -> tuple[list[str], list[dict[str, str]]]:
-    wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
-    ws = wb.active
-    raw_rows = list(ws.iter_rows(values_only=True))
+    wb = None
+    try:
+        wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        ws = wb.active
+        if ws is None:
+            return [], []
+        raw_rows = list(ws.iter_rows(values_only=True))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Unable to parse uploaded .xlsx workbook.") from exc
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
     if not raw_rows:
         return [], []
     headers = [str(c).strip() if c is not None else f"col_{idx+1}" for idx, c in enumerate(raw_rows[0])]

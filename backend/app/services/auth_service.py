@@ -4,18 +4,20 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import re
 import secrets
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from fastapi import Depends, Header, HTTPException, Request, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import is_auth_required
-from app.models import User, UserSession
+from app.models import CommunityMembership, User, UserSession
 
 SESSION_TTL_DAYS = 14
 SESSION_COOKIE_NAME = "stackforge_session"
@@ -27,6 +29,7 @@ VALID_ROLES = ("OWNER", "ADMIN", "MEMBER")
 
 _LOGIN_ATTEMPTS: dict[str, list[datetime]] = defaultdict(list)
 _ENDPOINT_RATE_BUCKETS: dict[str, list[datetime]] = defaultdict(list)
+_RATE_LIMIT_LOCK = threading.Lock()
 _BOOTSTRAP_LOCK = threading.Lock()
 
 
@@ -117,10 +120,18 @@ def extract_client_ip(request: Request | None) -> str:
         hops = [h.strip() for h in xff.split(",") if h.strip()]
         # Walk right-to-left past known trusted proxy hops; never trust arbitrary leftmost XFF values.
         for hop in reversed(hops):
+            try:
+                ipaddress.ip_address(hop)
+            except ValueError:
+                continue
             if not _is_trusted_proxy(hop):
                 return hop
-        if hops:
-            return hops[0]
+        for hop in hops:
+            try:
+                ipaddress.ip_address(hop)
+                return hop
+            except ValueError:
+                continue
     return host
 
 
@@ -137,32 +148,35 @@ def _prune_bucket_store(store: dict[str, list[datetime]], cutoff: datetime) -> N
 def check_rate_limit(bucket_key: str, *, max_calls: int, window_seconds: int, detail: str) -> None:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=window_seconds)
-    if len(_ENDPOINT_RATE_BUCKETS) > 512:
-        _prune_bucket_store(_ENDPOINT_RATE_BUCKETS, cutoff)
-    recent = [t for t in _ENDPOINT_RATE_BUCKETS.get(bucket_key, []) if t > cutoff]
-    if len(recent) >= max_calls:
+    with _RATE_LIMIT_LOCK:
+        if len(_ENDPOINT_RATE_BUCKETS) > 512:
+            _prune_bucket_store(_ENDPOINT_RATE_BUCKETS, cutoff)
+        recent = [t for t in _ENDPOINT_RATE_BUCKETS.get(bucket_key, []) if t > cutoff]
+        if len(recent) >= max_calls:
+            _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
+            raise HTTPException(status_code=429, detail=detail)
+        recent.append(now)
         _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
-        raise HTTPException(status_code=429, detail=detail)
-    recent.append(now)
-    _ENDPOINT_RATE_BUCKETS[bucket_key] = recent
 
 
 def clear_rate_limits_for_tests() -> None:
-    _LOGIN_ATTEMPTS.clear()
-    _ENDPOINT_RATE_BUCKETS.clear()
+    with _RATE_LIMIT_LOCK:
+        _LOGIN_ATTEMPTS.clear()
+        _ENDPOINT_RATE_BUCKETS.clear()
 
 
 def _check_login_rate_limit(login_key: str) -> None:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(minutes=5)
-    if len(_LOGIN_ATTEMPTS) > 512:
-        _prune_bucket_store(_LOGIN_ATTEMPTS, cutoff)
-    recent = [t for t in _LOGIN_ATTEMPTS.get(login_key, []) if t > cutoff]
-    if len(recent) >= 10:
+    with _RATE_LIMIT_LOCK:
+        if len(_LOGIN_ATTEMPTS) > 512:
+            _prune_bucket_store(_LOGIN_ATTEMPTS, cutoff)
+        recent = [t for t in _LOGIN_ATTEMPTS.get(login_key, []) if t > cutoff]
+        if len(recent) >= 10:
+            _LOGIN_ATTEMPTS[login_key] = recent
+            raise HTTPException(status_code=429, detail="Too many login attempts. Try again in 5 minutes.")
+        recent.append(now)
         _LOGIN_ATTEMPTS[login_key] = recent
-        raise HTTPException(status_code=429, detail="Too many login attempts. Try again in 5 minutes.")
-    recent.append(now)
-    _LOGIN_ATTEMPTS[login_key] = recent
 
 
 def has_any_user(db: Session) -> bool:
@@ -187,8 +201,13 @@ def signup_user(
         if db.scalar(select(User).where(User.email == clean_email)):
             raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
+        from app.services import community_service, player_service
+
+        default_comm = player_service.get_or_create_default_community(db)
+
         # Bootstrap rule: strictly the first user in an empty database receives OWNER;
         # serialized lock guarantees concurrent first signups cannot elevate two OWNERs.
+        # Non-first users remain global MEMBER regardless of any community invite role.
         is_first = not has_any_user(db)
         assigned_role = "OWNER" if is_first else "MEMBER"
 
@@ -201,12 +220,13 @@ def signup_user(
         db.add(user)
         db.flush()
 
-        if invite_code and invite_code.strip():
-            from app.services import community_service
+        if is_first:
+            db.add(CommunityMembership(community_id=default_comm.id, user_id=user.id, role="OWNER"))
 
-            redeemed = community_service.redeem_invite_for_user(db, invite_code, user)
-            if not is_first and redeemed.get("assigned_role") in VALID_ROLES:
-                user.role = redeemed["assigned_role"]
+        if invite_code and invite_code.strip():
+            community_service.redeem_invite_for_user(db, invite_code, user, auto_commit=False)
+        elif not is_first:
+            db.add(CommunityMembership(community_id=default_comm.id, user_id=user.id, role="MEMBER"))
 
         token = _create_session(db, user.id)
         db.commit()
@@ -221,7 +241,8 @@ def login_user(db: Session, email: str, password: str, *, client_ip: str = "loca
     user = db.scalar(select(User).where(User.email == clean_email, User.is_active.is_(True)))
     if not user or not verify_password(password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
-    _LOGIN_ATTEMPTS.pop(attempt_key, None)
+    with _RATE_LIMIT_LOCK:
+        _LOGIN_ATTEMPTS.pop(attempt_key, None)
     token = _create_session(db, user.id)
     db.commit()
     return user, token
@@ -390,13 +411,25 @@ def require_member(principal: Principal = Depends(get_current_principal)) -> Pri
     return principal
 
 
-def require_admin(principal: Principal = Depends(get_current_principal)) -> Principal:
-    if not principal.is_admin:
-        raise HTTPException(status_code=403, detail="Owner or admin privileges required for this action.")
+def require_platform_admin(principal: Principal = Depends(get_current_principal)) -> Principal:
+    """Platform-wide administrative guard for server settings, telemetry, and community provisioning."""
+    if not principal.is_local_dev_bypass and not principal.is_admin:
+        raise HTTPException(status_code=403, detail="Platform owner or admin privileges required for this action.")
     return principal
 
 
-def update_user_role(db: Session, target_user_id: str, new_role: str, actor: Principal) -> User:
+def require_admin(principal: Principal = Depends(get_current_principal)) -> Principal:
+    return require_platform_admin(principal)
+
+
+def update_community_member_role(
+    db: Session,
+    community_id: str,
+    target_user_id: str,
+    new_role: str,
+    actor: Principal,
+    actor_effective_role: str,
+) -> dict:
     clean_role = new_role.strip().upper()
     if clean_role == "HOST":
         clean_role = "OWNER"
@@ -404,28 +437,45 @@ def update_user_role(db: Session, target_user_id: str, new_role: str, actor: Pri
         clean_role = "ADMIN"
     if clean_role not in VALID_ROLES:
         raise HTTPException(status_code=422, detail=f"Invalid role '{new_role}'. Expected OWNER, ADMIN, or MEMBER.")
-    if not actor.is_admin:
-        raise HTTPException(status_code=403, detail="Owner or admin privileges required.")
-    if clean_role == "OWNER" and not actor.is_owner:
-        raise HTTPException(status_code=403, detail="Only an OWNER can promote another OWNER.")
+    if actor_effective_role not in ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Community owner or admin privileges required.")
+    if clean_role == "OWNER" and actor_effective_role not in ("OWNER", "HOST"):
+        raise HTTPException(status_code=403, detail="Only a community OWNER can promote another OWNER.")
 
     with _BOOTSTRAP_LOCK:
         _acquire_bootstrap_xact_lock(db)
-        target = db.scalar(select(User).where(User.id == target_user_id, User.is_active.is_(True)))
-        if not target:
-            raise HTTPException(status_code=404, detail="User not found.")
+        target_mem = db.scalar(
+            select(CommunityMembership).where(
+                CommunityMembership.community_id == community_id,
+                CommunityMembership.user_id == target_user_id,
+            )
+        )
+        target_user = db.scalar(select(User).where(User.id == target_user_id, User.is_active.is_(True)))
+        if not target_user or not target_mem:
+            raise HTTPException(status_code=404, detail="User is not a member of this community.")
 
-        if target.role.upper() in ("OWNER", "HOST") and clean_role != "OWNER":
+        if target_mem.role.upper() in ("OWNER", "HOST") and actor_effective_role not in ("OWNER", "HOST"):
+            raise HTTPException(status_code=403, detail="Only a community OWNER can change another OWNER's role.")
+
+        if target_mem.role.upper() in ("OWNER", "HOST") and clean_role != "OWNER":
             owner_count = db.scalar(
-                select(func.count(User.id)).where(User.is_active.is_(True), User.role.in_(["OWNER", "HOST"]))
+                select(func.count(CommunityMembership.id)).where(
+                    CommunityMembership.community_id == community_id,
+                    CommunityMembership.role.in_(["OWNER", "HOST"]),
+                )
             ) or 0
             if owner_count <= 1:
-                raise HTTPException(status_code=409, detail="Cannot demote the last active OWNER.")
+                raise HTTPException(status_code=409, detail="Cannot demote the last active community OWNER.")
 
-        target.role = clean_role
+        target_mem.role = clean_role
         db.commit()
-        db.refresh(target)
-        return target
+        return {
+            "id": target_user.id,
+            "email": target_user.email,
+            "username": target_user.username,
+            "role": clean_role,
+            "linked_steam_id64": target_user.linked_steam_id64,
+        }
 
 
 def link_own_steam(db: Session, actor: Principal, steam_input: str | None) -> str | None:
@@ -439,32 +489,131 @@ def link_own_steam(db: Session, actor: Principal, steam_input: str | None) -> st
         user.linked_steam_id64 = None
         db.commit()
         return None
-    from app.services.steam_parser import is_valid_steam_id64, normalize_steam_url_or_id
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Self-service Steam linking requires verified Steam OpenID authentication "
+            "(POST /api/auth/me/steam/openid-verify). Unverified client SteamID64 claims are rejected; "
+            "ask a community host/admin to bind your Steam account."
+        ),
+    )
 
-    if is_valid_steam_id64(cleaned):
-        sid = cleaned
-    else:
-        sid, _, _ = normalize_steam_url_or_id(cleaned)
-    if not sid:
-        raise HTTPException(
-            status_code=422,
-            detail="Provide a valid 17-digit SteamID64 or https://steamcommunity.com/profiles/<SteamID64> URL.",
-        )
+
+_STEAM_OPENID_CLAIMED_RE = re.compile(r"^https?://steamcommunity\.com/openid/id/(7656119\d{10})/?$")
+
+
+async def verify_and_link_steam_openid(
+    db: Session,
+    actor: Principal,
+    openid_params: dict[str, str],
+    *,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> str:
+    if actor.is_local_dev_bypass:
+        raise HTTPException(status_code=400, detail="Local host bypass mode does not use a persisted user account.")
+    user = db.scalar(select(User).where(User.id == actor.id, User.is_active.is_(True)))
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if openid_params.get("openid.ns") != "http://specs.openid.net/auth/2.0":
+        raise HTTPException(status_code=422, detail="Invalid OpenID 2.0 namespace.")
+    if openid_params.get("openid.mode") != "id_res":
+        raise HTTPException(status_code=422, detail="Expected OpenID id_res assertion.")
+    if openid_params.get("openid.op_endpoint") != "https://steamcommunity.com/openid/login":
+        raise HTTPException(status_code=422, detail="Untrusted OpenID endpoint; expected Steam OpenID.")
+
+    public_origin = (os.getenv("STACKFORGE_PUBLIC_ORIGIN") or "").strip().rstrip("/")
+    return_to = openid_params.get("openid.return_to") or ""
+    if public_origin and not return_to.startswith(public_origin):
+        raise HTTPException(status_code=422, detail="OpenID return_to URL does not match STACKFORGE_PUBLIC_ORIGIN.")
+
+    claimed_match = _STEAM_OPENID_CLAIMED_RE.match((openid_params.get("openid.claimed_id") or "").strip())
+    if not claimed_match:
+        raise HTTPException(status_code=422, detail="Invalid Steam OpenID claimed_id.")
+    sid = claimed_match.group(1)
+
+    verify_payload = {k: str(v) for k, v in openid_params.items() if k.startswith("openid.")}
+    verify_payload["openid.mode"] = "check_authentication"
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False, transport=http_transport) as client:
+            resp = await client.post("https://steamcommunity.com/openid/login", data=verify_payload)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Steam OpenID to verify assertion.") from exc
+
+    if resp.status_code != 200 or "is_valid:true" not in resp.text:
+        raise HTTPException(status_code=403, detail="Steam OpenID verification failed (assertion rejected).")
+
+    conflict = db.scalar(
+        select(User).where(User.linked_steam_id64 == sid, User.id != user.id, User.is_active.is_(True))
+    )
+    if conflict:
+        raise HTTPException(status_code=409, detail="This SteamID64 is already linked to another active user.")
+
     user.linked_steam_id64 = sid
     db.commit()
     return sid
 
 
-def list_users_for_admin(db: Session) -> list[dict]:
-    users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.created_at.asc())).all()
+def admin_link_user_steam(
+    db: Session,
+    community_id: str,
+    target_user_id: str,
+    steam_input: str | None,
+) -> dict:
+    mem = db.scalar(
+        select(CommunityMembership).where(
+            CommunityMembership.community_id == community_id,
+            CommunityMembership.user_id == target_user_id,
+        )
+    )
+    target = db.scalar(select(User).where(User.id == target_user_id, User.is_active.is_(True)))
+    if not target or not mem:
+        raise HTTPException(status_code=404, detail="User is not a member of this community.")
+
+    cleaned = steam_input.strip() if steam_input and steam_input.strip() else None
+    if not cleaned:
+        target.linked_steam_id64 = None
+        db.commit()
+        return {"user_id": target.id, "linked_steam_id64": None}
+
+    from app.services.steam_parser import is_valid_steam_id64, normalize_steam_url_or_id
+
+    sid = cleaned if is_valid_steam_id64(cleaned) else normalize_steam_url_or_id(cleaned)[0]
+    if not sid:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a valid 17-digit SteamID64 or https://steamcommunity.com/profiles/<SteamID64> URL.",
+        )
+    conflict = db.scalar(
+        select(User).where(User.linked_steam_id64 == sid, User.id != target.id, User.is_active.is_(True))
+    )
+    if conflict:
+        raise HTTPException(status_code=409, detail="This SteamID64 is already linked to another active user.")
+
+    target.linked_steam_id64 = sid
+    db.commit()
+    return {"user_id": target.id, "linked_steam_id64": sid}
+
+
+def list_users_for_community(db: Session, community_id: str) -> list[dict]:
+    rows = db.execute(
+        select(User, CommunityMembership)
+        .join(CommunityMembership, CommunityMembership.user_id == User.id)
+        .where(
+            CommunityMembership.community_id == community_id,
+            User.is_active.is_(True),
+        )
+        .order_by(User.created_at.asc())
+    ).all()
     return [
         {
             "id": u.id,
             "email": u.email,
             "username": u.username,
-            "role": u.role.upper(),
+            "role": mem.role.upper(),
             "linked_steam_id64": u.linked_steam_id64,
             "created_at": u.created_at,
         }
-        for u in users
+        for u, mem in rows
     ]

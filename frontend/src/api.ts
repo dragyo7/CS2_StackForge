@@ -394,6 +394,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ steam_input: steamInput }),
     }),
+  verifySteamOpenId: (openidParams: Record<string, string>) =>
+    request<{ linked_steam_id64: string; verified: boolean }>('/auth/me/steam/openid-verify', {
+      method: 'POST',
+      body: JSON.stringify({ openid_params: openidParams }),
+    }),
+  adminLinkUserSteam: (userId: string, steamInput: string | null) =>
+    request<{ user_id: string; linked_steam_id64: string | null }>(`/auth/users/${userId}/steam`, {
+      method: 'PUT',
+      body: JSON.stringify({ steam_input: steamInput }),
+    }),
   updateUserRole: (userId: string, role: string) =>
     request<{ id: string; email: string; username: string; role: string }>(`/auth/users/${userId}/role`, {
       method: 'PATCH',
