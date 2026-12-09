@@ -1250,7 +1250,7 @@ export const MatchRoomView: React.FC<Props> = ({
 
               <div className="row" style={{ gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.6rem' }}>
                 <span className="small muted">Commend a teammate:</span>
-                <select className="select" value={commendTo} onChange={(e) => setCommendTo(e.target.value)} style={{ maxWidth: 180 }}>
+                <select className="select" aria-label="Select teammate to commend" value={commendTo} onChange={(e) => setCommendTo(e.target.value)} style={{ maxWidth: 180 }}>
                   <option value="">Choose player</option>
                   {room.roster.map((r) => (
                     <option key={r.player.id} value={r.player.id}>
@@ -1258,7 +1258,7 @@ export const MatchRoomView: React.FC<Props> = ({
                     </option>
                   ))}
                 </select>
-                <select className="select" value={commendTag} onChange={(e) => setCommendTag(e.target.value)} style={{ maxWidth: 160 }}>
+                <select className="select" aria-label="Select commendation tag" value={commendTag} onChange={(e) => setCommendTag(e.target.value)} style={{ maxWidth: 160 }}>
                   <option value="great_comms">Great comms</option>
                   <option value="clutch_player">Clutch player</option>
                   <option value="utility_master">Utility master</option>

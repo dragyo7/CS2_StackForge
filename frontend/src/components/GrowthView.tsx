@@ -86,7 +86,13 @@ export function GrowthView({ players, onError }: Props) {
             <Sprout size={16} color="var(--accent-green, #4ade80)" />
             <strong>Player Growth</strong>
           </div>
-          <select className="select" value={cpId} onChange={(e) => setCpId(e.target.value)} style={{ maxWidth: 220 }}>
+          <select
+            className="select"
+            aria-label="Select player for growth report"
+            value={cpId}
+            onChange={(e) => setCpId(e.target.value)}
+            style={{ maxWidth: 220 }}
+          >
             {active.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.display_name}

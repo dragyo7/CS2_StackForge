@@ -42,12 +42,24 @@ test.describe('StackForge E2E Smoke & Accessibility Gate', () => {
     }
     expect(await scanMainView()).toEqual([]);
 
-    // Navigate across Dashboard, Community, Player Stats, Player Cards, Trust Watch, Ops & Keys
-    for (const tabRegex of [/^Dashboard/i, /^Community/i, /^Player Stats/i, /^Player Cards/i, /^Trust Watch/i, /^Ops & Keys/i]) {
+    // Navigate across all app tabs and run axe-core checks on each
+    for (const tabRegex of [
+      /^Dashboard/i,
+      /^Community/i,
+      /^Player Stats/i,
+      /^Ratings/i,
+      /^Growth/i,
+      /^Demos/i,
+      /^Player Cards/i,
+      /^Trust Watch/i,
+      /^Ops & Keys/i,
+    ]) {
       await nav.getByRole('button', { name: tabRegex }).click();
       await expect(page.locator('main')).toBeVisible();
       expect(await scanMainView()).toEqual([]);
     }
+
+    await expect(page.getByText(/Data Provided by Leetify/i)).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
   });
