@@ -403,6 +403,20 @@ def _enforce_csrf_if_cookie(request: Request, auth_source: str) -> None:
         raise HTTPException(status_code=403, detail="CSRF token missing or invalid for cookie session.")
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _is_loopback_client(request: Request) -> bool:
+    """True when the TCP peer is this machine (Starlette's TestClient reports 'testclient')."""
+    host = request.client.host if request.client else ""
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def get_current_principal(
     request: Request,
     authorization: str | None = Header(default=None),
@@ -430,6 +444,16 @@ def get_current_principal(
         raise HTTPException(
             status_code=401,
             detail="Authentication required. Sign in before accessing StackForge.",
+        )
+    if not _is_loopback_client(request):
+        # LOCAL mode's no-login convenience must never reach other machines (e.g. a container or
+        # server bound to 0.0.0.0). Remote visitors need real accounts.
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "LOCAL mode only allows sign-in-free access from this computer. "
+                "Set STACKFORGE_REQUIRE_AUTH=1 (or STACKFORGE_RUNTIME_MODE=HOSTED_FREE) to serve other devices."
+            ),
         )
 
     return Principal(

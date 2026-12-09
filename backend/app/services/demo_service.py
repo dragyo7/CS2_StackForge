@@ -45,9 +45,11 @@ def _reset_executor() -> None:
 
 
 def _installed_demo_parser() -> str | None:
-    # Only demoparser2 is supported in production runtime; awpy is explicitly deferred.
+    # Prefer demoparser2 when installed; otherwise fall back to awpy (shipped in requirements.txt).
     if importlib.util.find_spec("demoparser2") is not None:
         return "demoparser2"
+    if importlib.util.find_spec("awpy") is not None:
+        return "awpy"
     return None
 
 
@@ -177,6 +179,35 @@ def _run_demoparser2_in_worker(demo_bytes: bytes) -> dict[str, Any]:
     return _with_closed_temp_demo(demo_bytes, _parse_with_demoparser2_path)
 
 
+def _parse_with_awpy_path(tmp_path: str) -> dict[str, Any]:
+    from app.services.demo_parser import parse_demo_file
+
+    parsed = parse_demo_file(Path(tmp_path))
+    return {
+        "parser": parsed.parser_version,
+        "map_name": parsed.map_name,
+        "rounds_played": parsed.rounds_played,
+        "players": [
+            {
+                "steam_id64": p.steam_id64,
+                "name": p.name,
+                "kills": p.kills,
+                "deaths": p.deaths,
+                "assists": p.assists,
+                "hs_pct": p.headshot_pct,
+                "adr": p.adr,
+                "kast": p.kast,
+            }
+            for p in parsed.players
+        ],
+    }
+
+
+def _run_awpy_in_worker(demo_bytes: bytes) -> dict[str, Any]:
+    """Isolated worker entrypoint for the awpy fallback parser."""
+    return _with_closed_temp_demo(demo_bytes, _parse_with_awpy_path)
+
+
 async def analyze_demo_upload(
     filename: str,
     raw_bytes: bytes,
@@ -202,11 +233,12 @@ async def analyze_demo_upload(
         }
 
     installed = _installed_demo_parser()
-    if installed == "demoparser2":
+    if installed in ("demoparser2", "awpy"):
+        worker = _run_demoparser2_in_worker if installed == "demoparser2" else _run_awpy_in_worker
         loop = asyncio.get_running_loop()
         try:
             parsed = await asyncio.wait_for(
-                loop.run_in_executor(_get_executor(), _run_demoparser2_in_worker, demo_bytes),
+                loop.run_in_executor(_get_executor(), worker, demo_bytes),
                 timeout=timeout_seconds,
             )
         except TimeoutError as exc:
@@ -221,10 +253,12 @@ async def analyze_demo_upload(
                 status_code=500,
                 detail="Demo parser worker crashed unexpectedly; pool reset safely.",
             ) from exc
+        except Exception as exc:  # parser rejected the file (corrupt/truncated demo)
+            raise HTTPException(status_code=422, detail=f"Demo could not be parsed: {str(exc)[:300]}") from exc
         return {
             "status": "ANALYZED",
             "validation": meta,
-            "parser_used": "demoparser2",
+            "parser_used": parsed.get("parser", installed),
             "map_name": parsed.get("map_name"),
             "players": parsed.get("players", []),
         }
@@ -233,12 +267,10 @@ async def analyze_demo_upload(
         "status": "PARSER_NOT_INSTALLED",
         "validation": meta,
         "parser_used": None,
-        "recommended_parser": "demoparser2",
-        "deferred_parsers": ["awpy"],
+        "recommended_parser": "awpy",
         "message": (
-            "Demo upload passed Source 2 (PBDEMS2) validation and SHA-256 verification. "
-            "Install approved `demoparser2` dependency to extract full scoreboard/MVP ticks; "
-            "Awpy support is explicitly deferred."
+            "Demo upload passed Source 2 (PBDEMS2) validation and SHA-256 verification, but no demo "
+            "parser is installed. Install requirements.txt (includes awpy) to extract scoreboards."
         ),
         "players": [],
     }

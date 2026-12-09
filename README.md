@@ -43,8 +43,8 @@ StackForge helps a private CS2 community select ten players, inspect source-qual
    - Keyless mode works out of the box (Steam XML, Leetify Public v3, CSWatch JSON, CSV/XLSX), **but** without `STEAM_API_KEY`, official Steam `GetPlayerBans` checks and vanity-URL resolution do not run (`Steam API key not configured`).
    - Without `FACEIT_API_KEY`, FACEIT ELO/stats lookups return `FACEIT API key not configured`.
    - Keyless Leetify Public v3 is subject to stricter HTTP `429` rate limits and returns `None` for `kast`.
-2. **Legacy `/api/demos/analyze` returns `PARSER_NOT_INSTALLED`:**
-   - The older on-demand analyzer in [demo_service.py](backend/app/services/demo_service.py) checks only for `demoparser2`, which is not installed in [requirements.txt](backend/requirements.txt). Use the **Demos** tab / `POST /api/demos` (`awpy==3.4.0`) instead.
+2. **`/api/demos/analyze` is a quick, non-storing preview:**
+   - It uses `demoparser2` when installed and otherwise falls back to the bundled `awpy` parser. Use the **Demos** tab / `POST /api/demos` to store stats that feed balancing and Growth.
 3. **MatchZy live server upload is not tested end-to-end against CS2:**
    - `POST /api/demos/matchzy` is implemented and unit-tested, and returns `503` until `STACKFORGE_DEMO_UPLOAD_TOKEN` is set, but has **not** been tested live against a running CounterStrikeSharp + MatchZy dedicated server.
 4. **Cloud deployment (`Render` + `Neon`) is not tested live:**
@@ -66,22 +66,62 @@ StackForge helps a private CS2 community select ten players, inspect source-qual
 - **Live MatchZy + CS2 dedicated server testing:** Verify `matchzy_demo_upload_url` against a live server and support automatic `room_id` linking via MatchZy match metadata.
 - **Live Render + Neon staging verification & memory profiling:** Test hosted deployment end-to-end on Postgres and profile peak memory on 30+ round overtime / FACEIT demos (or offload raw `.dem` storage to S3/R2).
 - **Deeper E2E test coverage:** Add Playwright specs covering `HOSTED_FREE` bootstrap/invite signup, match result recording -> Ratings calibration updates, and Growth plan progression.
-- **Demo pipeline & UX enhancements:** Unify or retire the legacy `/api/demos/analyze` (`demoparser2`) stub, add automatic Growth plan progress notifications when new demos parse, and add optional Discord webhook posting for finalized lineups.
+- **Demo pipeline & UX enhancements:** Add automatic Growth plan progress notifications when new demos parse, and add optional Discord webhook posting for finalized lineups.
 - **Optional git history scrub:** `backend/stackforge.db` is untracked on `main` (guarded in CI), though older commits still contain legacy snapshots if you ever choose to run `git filter-repo`.
 
 ---
 
-## Quick Start (Windows Local V2 — Ports `8001` / `5174`)
+## Quick Start
+
+Requirements: **Python 3.12** and **Node 24** (or just **Docker**).
+
+### Option A: Windows (one click)
 
 Double-click [Start-StackForge.bat](Start-StackForge.bat) in the repo root, or run:
 
 ```powershell
-./Start-StackForge.bat
-# Stop launcher-managed processes cleanly:
-./Start-StackForge.bat -Stop
+./Start-StackForge.bat          # starts backend :8001 + frontend :5174 and opens the browser
+./Start-StackForge.bat -Stop    # stops launcher-managed processes
 ```
 
-Open `http://127.0.0.1:5174/`. Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>`.
+Supports `-NoBrowser`, `-BackendPort <port>`, and `-FrontendPort <port>`.
+
+### Option B: macOS / Linux (or Windows without the launcher)
+
+```bash
+git clone https://github.com/dragyo7/CS2_StackForge.git && cd CS2_StackForge
+
+# Backend (terminal 1)
+cd backend
+python3.12 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# Frontend (terminal 2)
+cd frontend
+npm ci
+npm run dev                                               # http://127.0.0.1:5173 (proxies /api to :8000)
+```
+
+`LOCAL` mode needs no account, but only from the same computer. Requests from other devices get `401` until you enable auth (below).
+
+### Option C: Docker (single container, auth on by default)
+
+```bash
+docker build -t stackforge .
+docker run -d --name stackforge -p 8001:8001 -v stackforge-data:/app/data \
+  -e STACKFORGE_OWNER_BOOTSTRAP_TOKEN=pick-a-long-secret \
+  stackforge
+```
+
+Open `http://localhost:8001`, sign up with the bootstrap token as the invite code (you become `OWNER`), then create invite codes for friends from the Community tab. SQLite data and uploaded demos persist in the `stackforge-data` volume. For a public deployment, use Postgres (`DATABASE_URL`) and `STACKFORGE_RUNTIME_MODE=HOSTED_FREE`; see [render.yaml](render.yaml) and the [Operations Guide](docs/OPERATIONS.md).
+
+### First run
+
+1. **Match Room → Load Demo 10 & Fill** loads fake players, so you can try generating, swapping and finalizing teams immediately.
+2. **Players** adds your real friends (SteamID64 or profile URL), or imports a CSV/XLSX/Google Sheet.
+3. After each match, **record the result** (this feeds Ratings) and **upload the `.dem`** on the Demos tab (this feeds stats and Growth).
+4. *(Optional)* Add `STEAM_API_KEY` / `FACEIT_API_KEY` in Ops & Keys or `backend/.env` for official ban checks and FACEIT stats.
 
 ### Key Environment Variables
 
@@ -89,7 +129,8 @@ See [backend/.env.example](backend/.env.example) and [render.yaml](render.yaml) 
 
 | Variable | Purpose |
 |---|---|
-| `STACKFORGE_RUNTIME_MODE` | `LOCAL` (default dev/SQLite) or `HOSTED_FREE` (requires Postgres + auth) |
+| `STACKFORGE_RUNTIME_MODE` | `LOCAL` (default dev/SQLite; no-login access only from this computer) or `HOSTED_FREE` (requires Postgres + auth) |
+| `STACKFORGE_REQUIRE_AUTH` | `1` to require accounts in `LOCAL` mode (set by default in the Docker image) |
 | `DATABASE_URL` | SQLite locally or external PostgreSQL URI (`postgresql://...`) when hosted |
 | `STACKFORGE_SIGNUP_MODE` | `invite_only` (hosted default) or `open` |
 | `STACKFORGE_OWNER_BOOTSTRAP_TOKEN` | Secret required by the first `OWNER` signup in `invite_only` mode |
@@ -108,3 +149,9 @@ For manual dev setup (`Python 3.12` / Node `24`), testing, and builds, see [Deve
 - [Development, Dependencies, Commands & Testing](docs/DEVELOPMENT.md) — supported `Python 3.12` / Node `24` baseline, `requirements*.txt`, manual setup, `pytest` / `vitest` / Playwright commands, and acceptance checklist.
 - [External Integrations, Credentials & Compliance](docs/INTEGRATIONS.md) — provider behaviour, official API checks, DPAPI/`backend/.env` keys, CSWatch `CLARIFICATION_REQUIRED` review, Leetify 8-hour retention, and `awpy` community demo pipeline.
 - [Operations, Launcher, Backups & Troubleshooting](docs/OPERATIONS.md) — Windows launcher & PID isolation, DPAPI secret storage, runtime scheduler telemetry, backups/migrations, and troubleshooting.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Abhyudaya Aware (dragyo7). StackForge is a fan-made community tool, not affiliated with Valve, FACEIT or Leetify. Counter-Strike is a trademark of Valve Corporation.
