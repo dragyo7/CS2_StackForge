@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import secrets
 from datetime import datetime, timezone
@@ -48,6 +49,7 @@ from app.schemas import (
     SwapPreviewRequest,
     SwapPreviewResponse,
 )
+from app.services.leetify_retention import enforce_leetify_retention, leetify_in_balancer_enabled
 from app.services.player_service import build_player_input, to_players_out_batch
 
 
@@ -582,6 +584,8 @@ def _build_player_inputs(db: Session, room: MatchRoom) -> tuple[list[PlayerInput
         cp = entry.community_player
         p = cp.player
         pin, eff = build_player_input(db, cp, prefetched_stat_rows=stat_rows_by_pid.get(p.id, []))
+        if not leetify_in_balancer_enabled():
+            pin, eff = strip_leetify_inputs(pin, eff)
         inputs.append(pin)
         norm = normalize_player(pin)
         snapshot.append(
@@ -663,6 +667,24 @@ def _constraints_snapshot(constraints: TeamConstraints) -> dict:
     }
 
 
+def strip_leetify_inputs(pin: PlayerInput, eff: dict) -> tuple[PlayerInput, dict]:
+    """Remove Leetify-only metrics from balancer input (used when STACKFORGE_LEETIFY_IN_BALANCER=0)."""
+    leetify_only = {
+        "leetify_rating": None,
+        "aim_rating": None,
+        "utility_rating": None,
+        "positioning_rating": None,
+        "preaim": None,
+        "reaction_time_ms": None,
+        "spotted_accuracy": None,
+        "spray_accuracy": None,
+    }
+    if pin.premier_source == "leetify_public_api":
+        leetify_only["premier_rating"] = None
+    eff = {**eff, **{k: None for k in leetify_only if k in eff}}
+    return dataclasses.replace(pin, **leetify_only), eff
+
+
 def generate_proposal(
     db: Session,
     community_id: str,
@@ -680,6 +702,7 @@ def generate_proposal(
             detail=f"Exactly 10 unique players are required to generate teams (currently {len(room.roster_entries)}/10).",
         )
 
+    enforce_leetify_retention(db)
     inputs, constraints, input_snapshot = _build_player_inputs(db, room)
     exclude_keys: set[str] = set()
     if is_regenerate and not force_cycle:

@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api, ApiError, setStoredToken } from './api';
+import { LeetifyAttribution } from './components/LeetifyAttribution';
 import { DashboardView } from './components/DashboardView';
 import { CommunityHubView } from './components/CommunityHubView';
 import { LandingAuthView } from './components/LandingAuthView';
@@ -468,6 +469,10 @@ export const App: React.FC = () => {
           </div>
         )}
       </main>
+      <footer className="row" style={{ justifyContent: 'center', gap: '0.75rem', padding: '1rem 0 1.5rem' }}>
+        <LeetifyAttribution />
+        <span className="small muted">Leetify data is cached for at most 8 hours.</span>
+      </footer>
     </div>
   );
 };

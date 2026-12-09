@@ -99,3 +99,11 @@ StackForge runs keyless out of the box (Steam `?xml=1`, Leetify Public v3, CSWat
 
 ### Integration Acceptance Checklist
 Before enabling any new source: confirm current docs, terms/redistribution permission, rate limits, attribution requirements, missing-data semantics, fail-safe adapter implementation, and mock/contract tests.
+
+## Leetify Data Retention & Attribution
+
+Leetify's public API guidelines allow caching responses for at most 8 hours, forbid historical datasets, require "Data Provided by Leetify" attribution, and forbid renaming, rescaling or recalculating Leetify metrics. StackForge enforces this in `backend/app/services/leetify_retention.py`:
+
+- an hourly sweep (and one at startup and before every team generation) deletes Leetify provider snapshots, stat snapshots and match records older than 8 hours, clears Leetify-derived fields on players whose newest Leetify fetch is older than 8 hours, and scrubs raw Leetify fields from team-generation snapshots older than 8 hours;
+- the app footer shows the required attribution;
+- `STACKFORGE_LEETIFY_IN_BALANCER=0` removes Leetify-only metrics from balancer input. The default (`1`) keeps current behaviour; switch it off unless you have Leetify's written permission, and rely on outcome ratings and community demo stats instead.
