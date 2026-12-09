@@ -91,3 +91,11 @@ Out-of-range upstream values sanitize to `None` (`Unavailable`) rather than clam
   - Rooms/Standings: `GET/POST /api/rooms*`, `PUT /api/rooms/{id}/roster`, `POST /api/rooms/{id}/{preflight,generate,regenerate,swap-preview,swap,finalize,reopen,played,result}`, `GET /api/standings/community`, `GET /api/lineups/{share_slug}`
   - Trust/Auth: `GET /api/trust/overview`, `POST /api/trust/{players/{id}/check,watchlist,reports,refresh-watched}`, `POST /api/auth/{signup,login,logout}`, `GET /api/auth/me`
 - **Deferred `P3` Architecture:** Optional async `.dem`/`.dem.bz2` replay worker (`ProcessPoolExecutor(max_workers=1)`, `<= 250 MB`, Source2 header check, SHA-256 dedup, SteamID64-only matching) using `Awpy` (`provider="community_demo"`), Steam OpenID, and multi-community RBAC UI remain disabled/deferred until justified.
+
+## Outcome Ratings (Phase 1)
+
+`backend/app/services/outcome_rating.py` learns player skill from StackForge's own recorded results with OpenSkill Plackett-Luce (`margin=3` rounds, so a 13-2 counts more than a 13-11). Ratings are replayed from `match_results` on demand, so there is no rating table to migrate.
+
+- **Cold start:** a player's first rating is seeded from the composite strength in their first match's generation snapshot: `mu0 = 25 + (strength − 50) × 0.25`, `sigma0 = 25/3`.
+- **Balancer:** `optimize_teams(win_prob_fn=…, rating_coverage=…)` adds `|P(A wins) − 0.5| × 24 × coverage` to each split's objective, where coverage is the share of the roster with at least 3 rated games. The prediction is shown in the proposal explanation.
+- **Honest evaluation:** `GET /api/ratings` returns the leaderboard (`mu − 3σ`) and a rolling-origin backtest that predicts each match from earlier matches only, with Brier score, log loss and calibration against coin-flip baselines (0.25 / 0.693).

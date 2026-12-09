@@ -9,10 +9,12 @@ import {
   Server,
   Shield,
   Swords,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { api, ApiError, setStoredToken } from './api';
 import { LeetifyAttribution } from './components/LeetifyAttribution';
+import { RatingsView } from './components/RatingsView';
 import { DashboardView } from './components/DashboardView';
 import { CommunityHubView } from './components/CommunityHubView';
 import { LandingAuthView } from './components/LandingAuthView';
@@ -25,7 +27,7 @@ import { SharedLineupView } from './components/SharedLineupView';
 import { TrustWatchView } from './components/TrustWatchView';
 import type { AuthState, FinalizedLineup, HealthResponse, MatchRoom, Player } from './types';
 
-type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'cards' | 'trust' | 'ops';
+type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'ratings' | 'cards' | 'trust' | 'ops';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('room');
@@ -241,6 +243,17 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-tab ${tab === 'ratings' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'ratings' && !sharedView ? 'page' : undefined}
+            onClick={() => {
+              setSharedView(null);
+              setTab('ratings');
+            }}
+          >
+            <Trophy size={15} /> Ratings
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${tab === 'cards' && !sharedView ? 'active' : ''}`}
             aria-current={tab === 'cards' && !sharedView ? 'page' : undefined}
             onClick={() => {
@@ -375,6 +388,8 @@ export const App: React.FC = () => {
             onOpenProfile={handleOpenProfile}
             onError={setErrorMsg}
           />
+        ) : tab === 'ratings' ? (
+          <RatingsView onError={setErrorMsg} />
         ) : tab === 'stats' ? (
           <PlayerStatsView
             players={players}

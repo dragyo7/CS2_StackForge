@@ -4,7 +4,7 @@ import hashlib
 import os
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Iterable
+from typing import Callable, Iterable
 
 from app.optimizer.normalizer import NORMALIZER_VERSION, NormalizedPlayer, PlayerInput, normalize_player
 
@@ -33,6 +33,13 @@ def _load_map_pool() -> tuple[str, ...]:
 
 
 INTERNAL_MAP_POOL: tuple[str, ...] = _load_map_pool()
+
+
+# Outcome-rating hook: returns P(team A beats team B) from recorded community results.
+WinProbFn = Callable[[tuple[str, ...], tuple[str, ...]], float]
+# Weight on |P(A wins) - 0.5|. At full rating coverage, a 55/45 split costs ~1.2 objective
+# points, about the same as a 0.5-point composite strength gap.
+WIN_PROB_WEIGHT = 24.0
 
 
 class UnsatisfiableConstraintsError(ValueError):
@@ -70,6 +77,7 @@ class EvaluatedSplit:
     role_summary: dict[str, dict[str, int]]
     map_pool_summary: dict[str, float | bool]
     tie_breaker: str
+    predicted_team_a_win: float | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +226,8 @@ def evaluate_split(
     normalized: dict[str, NormalizedPlayer],
     seed: int,
     neutral_prior: float | None = None,
+    win_prob_fn: WinProbFn | None = None,
+    rating_coverage: float = 0.0,
 ) -> EvaluatedSplit:
     team_a_players = [normalized[pid] for pid in team_a_ids]
     team_b_players = [normalized[pid] for pid in team_b_ids]
@@ -287,6 +297,14 @@ def evaluate_split(
         worst_map_gap = strength_diff
         map_robustness_penalty = 0.0
 
+    # Outcome-rating balance: predicted win probability closest to 50%, trusted in proportion to
+    # how many rostered players have enough recorded StackForge results.
+    predicted_a: float | None = None
+    win_prob_penalty = 0.0
+    if win_prob_fn is not None and rating_coverage > 0:
+        predicted_a = round(float(win_prob_fn(tuple(team_a_ids), tuple(team_b_ids))), 4)
+        win_prob_penalty = round(abs(predicted_a - 0.5) * WIN_PROB_WEIGHT * rating_coverage, 4)
+
     # Calibrated composite objective (missing dimensions automatically shrink via coverage weights)
     objective_score = round(
         strength_diff * 2.4
@@ -302,7 +320,8 @@ def evaluate_split(
         + cons_gap * (0.10 * cons_cov)
         + role_penalty * 0.55
         + form_gap * 0.35
-        + map_robustness_penalty,
+        + map_robustness_penalty
+        + win_prob_penalty,
         4,
     )
 
@@ -335,6 +354,7 @@ def evaluate_split(
             "role_imbalance": role_penalty,
             "form_imbalance": form_gap,
             "map_pool_penalty": map_robustness_penalty,
+            "win_prob_penalty": win_prob_penalty,
         },
         role_summary={"team_a": roles_a, "team_b": roles_b},
         map_pool_summary={
@@ -343,6 +363,7 @@ def evaluate_split(
             "worst_map_gap": worst_map_gap,
         },
         tie_breaker=tie_breaker,
+        predicted_team_a_win=predicted_a,
     )
 
 
@@ -685,6 +706,13 @@ def build_explanation(
         "rating_comparison": rating_comparison,
         "confidence_summary": confidence_summary,
         "grouping_rationale": grouping_rationale,
+        "predicted_team_a_win": split.predicted_team_a_win,
+        "outcome_rating_note": (
+            f"Outcome ratings from recorded StackForge results give Team A a "
+            f"{round(split.predicted_team_a_win * 100)}% win chance."
+            if split.predicted_team_a_win is not None
+            else "Not enough recorded results yet for outcome-rating predictions."
+        ),
         "manual_only_count": len(insufficient_players),
         "manual_only_players": insufficient_players,
         "insufficient_data_players": insufficient_players,
@@ -708,9 +736,15 @@ def optimize_teams(
     seed: int = 42,
     exclude_partition_keys: set[str] | None = None,
     max_alternatives: int = 4,
+    win_prob_fn: WinProbFn | None = None,
+    rating_coverage: float = 0.0,
 ) -> OptimizationResult:
     """
     Deterministic exhaustive 126-partition 5v5 team optimizer.
+
+    When ``win_prob_fn`` is given (outcome ratings from recorded community results), each split
+    also pays a penalty for how far its predicted win probability is from 50%, scaled by
+    ``rating_coverage`` (share of the roster with enough rated matches).
     """
     constraints = constraints or TeamConstraints()
     exclude_keys = exclude_partition_keys or set()
@@ -728,6 +762,7 @@ def optimize_teams(
     player_ids = [p.community_player_id for p in players]
     _validate_constraints_precheck(set(player_ids), constraints)
 
+    rating_kwargs = {"win_prob_fn": win_prob_fn, "rating_coverage": rating_coverage}
     raw_partitions = enumerate_126_partitions(player_ids)
     if len(raw_partitions) != 126:
         raise RuntimeError(f"Expected 126 balanced partitions, got {len(raw_partitions)}")
@@ -739,17 +774,17 @@ def optimize_teams(
         g1_set, g2_set = frozenset(g1), frozenset(g2)
         if has_directional_lock:
             if _orientation_satisfies(g1_set, g2_set, constraints):
-                valid_splits.append(evaluate_split(g1, g2, normalized, seed, neutral_prior=neutral_prior))
+                valid_splits.append(evaluate_split(g1, g2, normalized, seed, neutral_prior=neutral_prior, **rating_kwargs))
             elif _orientation_satisfies(g2_set, g1_set, constraints):
-                valid_splits.append(evaluate_split(g2, g1, normalized, seed, neutral_prior=neutral_prior))
+                valid_splits.append(evaluate_split(g2, g1, normalized, seed, neutral_prior=neutral_prior, **rating_kwargs))
         else:
             if _orientation_satisfies(g1_set, g2_set, constraints):
                 key = make_partition_key(g1, g2)
                 flip_bit = int(hashlib.sha256(f"{seed}:orient:{key}".encode("utf-8")).hexdigest()[0], 16) % 2
                 if flip_bit == 1:
-                    valid_splits.append(evaluate_split(g2, g1, normalized, seed, neutral_prior=neutral_prior))
+                    valid_splits.append(evaluate_split(g2, g1, normalized, seed, neutral_prior=neutral_prior, **rating_kwargs))
                 else:
-                    valid_splits.append(evaluate_split(g1, g2, normalized, seed, neutral_prior=neutral_prior))
+                    valid_splits.append(evaluate_split(g1, g2, normalized, seed, neutral_prior=neutral_prior, **rating_kwargs))
 
     if not valid_splits:
         raise UnsatisfiableConstraintsError(

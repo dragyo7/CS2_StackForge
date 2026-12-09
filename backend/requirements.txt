@@ -10,3 +10,4 @@ pydantic==2.14.4
 python-multipart==0.0.34
 SQLAlchemy==2.1.9
 uvicorn[standard]==0.54.0
+openskill==6.2.0

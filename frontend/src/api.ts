@@ -18,6 +18,7 @@ import type {
   SpreadsheetPreview,
   SwapPreview,
   TrustOverview,
+  OutcomeRatingsResponse,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -609,6 +610,7 @@ export const api = {
     return request<any>('/demos/analyze', { method: 'POST', body: fd });
   },
   communityStandings: () => request<CommunityStandingsResponse>('/standings/community'),
+  outcomeRatings: () => request<OutcomeRatingsResponse>('/ratings'),
 
   // Operational Health, Canonical Metrics & Optional Secret Vault
   opsOverview: () => request<OpsOverview>('/ops/overview'),

@@ -426,6 +426,8 @@ export interface Proposal {
     rating_comparison?: string;
     confidence_summary?: string;
     grouping_rationale?: string[];
+    predicted_team_a_win?: number | null;
+    outcome_rating_note?: string;
     manual_only_count: number;
     manual_only_players: string[];
     stale_count?: number;
@@ -731,4 +733,45 @@ export interface PlayerIntelligenceResponse {
     played_at: string;
   }[];
   chemistry: ChemistryPair[];
+}
+
+// Outcome ratings (OpenSkill Plackett-Luce replayed from recorded StackForge results)
+export interface OutcomeRatingPlayer {
+  community_player_id: string;
+  display_name: string;
+  mu: number;
+  sigma: number;
+  conservative_skill: number;
+  games: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  provisional: boolean;
+  recent_trend: number;
+}
+
+export interface CalibrationBucket {
+  bucket: string;
+  matches: number;
+  mean_predicted: number;
+  favourite_win_rate: number;
+}
+
+export interface RatingBacktest {
+  matches_scored: number;
+  brier: number | null;
+  log_loss: number | null;
+  accuracy: number | null;
+  baseline_brier: number;
+  baseline_log_loss: number;
+  brier_skill_score: number | null;
+  calibration: CalibrationBucket[];
+}
+
+export interface OutcomeRatingsResponse {
+  model_version: string;
+  matches_used: number;
+  min_games_for_balancer: number;
+  players: OutcomeRatingPlayer[];
+  backtest: RatingBacktest;
 }
