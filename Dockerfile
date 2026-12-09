@@ -10,7 +10,10 @@ RUN npm run build
 FROM python:3.12.10-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8001
+    PORT=8001 \
+    STACKFORGE_REQUIRE_AUTH=1 \
+    STACKFORGE_DEMO_DIR=/app/data/demos \
+    DATABASE_URL=sqlite:////app/data/stackforge.db
 
 WORKDIR /app/backend
 COPY backend/requirements.txt ./
@@ -24,7 +27,11 @@ COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 
 RUN groupadd --system stackforge && \
     useradd --system --gid stackforge --create-home stackforge && \
+    mkdir -p /app/data/demos && \
     chown -R stackforge:stackforge /app
+
+# Persist the SQLite database and uploaded demos: docker run -v stackforge-data:/app/data ...
+VOLUME ["/app/data"]
 
 USER stackforge
 

@@ -40,3 +40,7 @@
 
 - **Secrets Vault:** API keys (`STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) never live in SQLite/PostgreSQL or frontend bundles. Windows uses DPAPI; Linux containers use environment variables or PBKDF2-derived Fernet AEAD (`STACKFORGE_VAULT_KEY`).
 - **Non-Root Docker Execution:** Container builds switch to unprivileged `stackforge` (`uid=999`), verified with `docker run --rm --entrypoint id`.
+
+## Local-mode network exposure
+
+`LOCAL` mode's no-login convenience is granted only to loopback clients (`127.0.0.1`, `::1`). Any request from another device gets `401` with instructions to set `STACKFORGE_REQUIRE_AUTH=1` or `STACKFORGE_RUNTIME_MODE=HOSTED_FREE`. The Docker image sets `STACKFORGE_REQUIRE_AUTH=1` by default and stores SQLite plus demos under the `/app/data` volume.

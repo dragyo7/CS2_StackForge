@@ -250,8 +250,10 @@ async def test_c5_demo_validation_and_isolated_analysis(tmp_path: Path):
     # Valid compressed .dem.bz2 passes validation & returns honest PARSER_NOT_INSTALLED (no fabricated stats)
     valid_raw = b"PBDEMS2\x00" + b"\x01\x02\x03\x04" * 16
     valid_bz2 = bz2.compress(valid_raw)
-    res_no_parser = await demo_service.analyze_demo_upload("match_test.dem.bz2", valid_bz2)
-    assert res_no_parser["status"] in ("PARSER_NOT_INSTALLED", "ANALYZED")
+    with patch("app.services.demo_service._installed_demo_parser", return_value=None):
+        res_no_parser = await demo_service.analyze_demo_upload("match_test.dem.bz2", valid_bz2)
+    assert res_no_parser["status"] == "PARSER_NOT_INSTALLED"
+    assert res_no_parser["players"] == []
     assert res_no_parser["validation"]["header"] == "PBDEMS2"
     assert res_no_parser["validation"]["compressed_bz2"] is True
 
@@ -284,13 +286,22 @@ async def test_c5_demo_validation_and_isolated_analysis(tmp_path: Path):
         )
         assert bad_up.status_code == 422
 
-        ok_up = client.post(
-            "/api/demos/analyze",
-            files={"file": ("valid.dem.bz2", valid_bz2, "application/octet-stream")},
-            headers=hdr,
-        )
+        with patch("app.services.demo_service._installed_demo_parser", return_value=None):
+            ok_up = client.post(
+                "/api/demos/analyze",
+                files={"file": ("valid.dem.bz2", valid_bz2, "application/octet-stream")},
+                headers=hdr,
+            )
         assert ok_up.status_code == 200
         assert ok_up.json()["validation"]["header"] == "PBDEMS2"
+
+        # With the bundled awpy parser, a valid header over junk content is rejected (no fabricated stats)
+        junk_up = client.post(
+            "/api/demos/analyze",
+            files={"file": ("junk.dem.bz2", valid_bz2, "application/octet-stream")},
+            headers=hdr,
+        )
+        assert junk_up.status_code == 422
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
