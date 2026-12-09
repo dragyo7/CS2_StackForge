@@ -16,6 +16,12 @@ services:
       # OWNER (Render generates it; copy it from the service's Environment tab).
       - key: STACKFORGE_OWNER_BOOTSTRAP_TOKEN
         generateValue: true
+      # Shared secret MatchZy servers send when auto-uploading demos to /api/demos/matchzy.
+      - key: STACKFORGE_DEMO_UPLOAD_TOKEN
+        generateValue: true
+      # Render free disk is ephemeral: parsed stats live in Postgres, raw .dem files may vanish on restart.
+      - key: STACKFORGE_MAX_DEMO_MB
+        value: "250"
       # Optional CS2 Provider API keys (works keyless with Steam XML + Leetify Public v3 + CSWatch)
       - key: STEAM_API_KEY
         sync: false

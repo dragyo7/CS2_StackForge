@@ -74,3 +74,8 @@ def open_session_scope(
         return
     with SessionLocal() as session:
         yield session
+
+
+def get_session_factory() -> sessionmaker:
+    """Session factory for background jobs (overridable in tests alongside get_db)."""
+    return SessionLocal

@@ -17,6 +17,7 @@ from app.database import SessionLocal, engine
 from app.migrations import run_migrations
 from app.providers.external import FaceitProvider, LeetifyProvider
 from app.providers.steam import SteamProvider
+from app.routes.demos import router as demos_router
 from app.routes.platform import router as platform_router
 from app.routes.players import router as players_router
 from app.routes.rooms import router as rooms_router
@@ -109,6 +110,7 @@ async def observability_and_security_headers(request: Request, call_next):
 app.include_router(players_router)
 app.include_router(rooms_router)
 app.include_router(platform_router)
+app.include_router(demos_router)
 
 
 def _resolve_frontend_dist() -> Path | None:

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Award,
+  Film,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -15,6 +16,7 @@ import {
 import { api, ApiError, setStoredToken } from './api';
 import { LeetifyAttribution } from './components/LeetifyAttribution';
 import { RatingsView } from './components/RatingsView';
+import { DemosView } from './components/DemosView';
 import { DashboardView } from './components/DashboardView';
 import { CommunityHubView } from './components/CommunityHubView';
 import { LandingAuthView } from './components/LandingAuthView';
@@ -27,7 +29,7 @@ import { SharedLineupView } from './components/SharedLineupView';
 import { TrustWatchView } from './components/TrustWatchView';
 import type { AuthState, FinalizedLineup, HealthResponse, MatchRoom, Player } from './types';
 
-type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'ratings' | 'cards' | 'trust' | 'ops';
+type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'ratings' | 'demos' | 'cards' | 'trust' | 'ops';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('room');
@@ -254,6 +256,17 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-tab ${tab === 'demos' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'demos' && !sharedView ? 'page' : undefined}
+            onClick={() => {
+              setSharedView(null);
+              setTab('demos');
+            }}
+          >
+            <Film size={15} /> Demos
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${tab === 'cards' && !sharedView ? 'active' : ''}`}
             aria-current={tab === 'cards' && !sharedView ? 'page' : undefined}
             onClick={() => {
@@ -390,6 +403,8 @@ export const App: React.FC = () => {
           />
         ) : tab === 'ratings' ? (
           <RatingsView onError={setErrorMsg} />
+        ) : tab === 'demos' ? (
+          <DemosView isAdmin={canAdmin} onError={setErrorMsg} />
         ) : tab === 'stats' ? (
           <PlayerStatsView
             players={players}

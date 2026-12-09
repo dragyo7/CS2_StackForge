@@ -107,3 +107,14 @@ Leetify's public API guidelines allow caching responses for at most 8 hours, for
 - an hourly sweep (and one at startup and before every team generation) deletes Leetify provider snapshots, stat snapshots and match records older than 8 hours, clears Leetify-derived fields on players whose newest Leetify fetch is older than 8 hours, and scrubs raw Leetify fields from team-generation snapshots older than 8 hours;
 - the app footer shows the required attribution;
 - `STACKFORGE_LEETIFY_IN_BALANCER=0` removes Leetify-only metrics from balancer input. The default (`1`) keeps current behaviour; switch it off unless you have Leetify's written permission, and rely on outcome ratings and community demo stats instead.
+
+## Community Demo Pipeline (Phase 2)
+
+First-party stats come from demos of the community's own matches, parsed with **awpy 3.4** (Rust core, Polars output, Python ≥ 3.11; pinned in `requirements.txt`).
+
+- **Manual upload:** community admins upload a `.dem`, `.dem.bz2` or a `.zip` with one `.dem` on the Demos tab or `POST /api/demos`. Files are streamed to disk with a size cap (`STACKFORGE_MAX_DEMO_MB`, default matches `demo_service.MAX_DEMO_BYTES`), must carry the CS2 `PBDEMS2` header (CS:GO demos are rejected), are hashed (duplicates rejected) and are parsed in the background inside `demo_service`'s isolated single-worker process pool (`STACKFORGE_DEMO_PARSE_TIMEOUT`, default 180 s). `POST /api/demos/analyze` (validate and analyse without storing) is unchanged.
+- **MatchZy auto-upload:** on a CounterStrikeSharp + MatchZy server with GOTV on, point `matchzy_demo_upload_url` at `https://<host>/api/demos/matchzy` (add `?community_id=<id>` for a non-default community) and send `X-StackForge-Upload-Token: <STACKFORGE_DEMO_UPLOAD_TOKEN>` as a custom upload header. If your MatchZy version cannot send custom headers, append `?token=<value>` instead (less private, because URLs get logged). MatchZy's own headers (`MatchZy-FileName`, `MatchZy-MatchId`) are recorded.
+- **What is stored:** one scoreboard row per human player per demo (kills, deaths, assists, ADR, KAST, HS%, opening kills/deaths, traded deaths, flash assists, utility damage, flashes thrown, enemies flashed, clutches, multi-kill rounds). Chat is never requested. Rows are linked to community players by SteamID64.
+- **Balancer feed:** each linked player gets a rolling `PlayerStatSnapshot(provider="community_demo", scope="demo_rolling")` over their last 10 parsed demos. `select_effective_player_stats` prefers it over third-party snapshots for every metric it covers.
+- **Resilience:** CS2 updates sometimes break parsers. Failed demos keep their raw file and error message; upgrade awpy and use **Reparse**. On Render's free plan the disk is ephemeral, so parsed stats survive but raw files may not.
+- **Players should know:** add a server MOTD or Discord note saying matches are recorded with GOTV for community stats.

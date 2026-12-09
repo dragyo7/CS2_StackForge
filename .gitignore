@@ -35,3 +35,7 @@ blob-report/
 
 # Python packaging artifacts
 *.egg-info/
+
+# Uploaded CS2 demos (large, may contain player data)
+backend/demos/
+*.dem

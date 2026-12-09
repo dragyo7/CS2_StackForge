@@ -19,6 +19,7 @@ import type {
   SwapPreview,
   TrustOverview,
   OutcomeRatingsResponse,
+  DemoUploadOut,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -611,6 +612,15 @@ export const api = {
   },
   communityStandings: () => request<CommunityStandingsResponse>('/standings/community'),
   outcomeRatings: () => request<OutcomeRatingsResponse>('/ratings'),
+  listDemos: () => request<DemoUploadOut[]>('/demos'),
+  getDemo: (id: string) => request<DemoUploadOut>(`/demos/${id}`),
+  uploadDemo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<DemoUploadOut>('/demos', { method: 'POST', body: fd });
+  },
+  reparseDemo: (id: string) => request<DemoUploadOut>(`/demos/${id}/reparse`, { method: 'POST' }),
+  deleteDemo: (id: string) => request<void>(`/demos/${id}`, { method: 'DELETE' }),
 
   // Operational Health, Canonical Metrics & Optional Secret Vault
   opsOverview: () => request<OpsOverview>('/ops/overview'),

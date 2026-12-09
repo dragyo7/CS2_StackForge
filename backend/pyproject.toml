@@ -15,6 +15,7 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "python-multipart>=0.0.20",
     "openskill>=6.2.0",
+    "awpy>=3.4.0",
 ]
 
 [project.optional-dependencies]
