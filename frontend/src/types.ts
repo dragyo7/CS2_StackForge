@@ -818,3 +818,77 @@ export interface DemoUploadOut {
   raw_file_available: boolean;
   players?: DemoPlayerLine[];
 }
+
+// Growth module
+export interface GrowthFinding {
+  key: string;
+  label: string;
+  value: number;
+  community: number;
+  events: [number, number] | null;
+  gap: number;
+  priority: number;
+  text: string;
+}
+
+export interface GrowthDrill {
+  name: string;
+  minutes: number;
+  how: string;
+  where: string;
+}
+
+export interface GrowthPlanBody {
+  focus_key: string;
+  title: string;
+  why: string;
+  process_goal: string;
+  measurable_target: {
+    metric: string;
+    from: number;
+    to: number;
+    higher_is_better: boolean;
+    over_next_matches: number;
+  };
+  daily_minutes_cap: number;
+  sessions_per_week: number;
+  drills: GrowthDrill[];
+  demo_review_checklist: string[];
+  success_rule: string;
+}
+
+export interface GrowthPlanOut {
+  id: string;
+  status: string;
+  created_at: string;
+  plan: GrowthPlanBody;
+  matches_since_start: number;
+  current_value: number | null;
+  progress_to_target: number | null;
+  target_reached: boolean;
+}
+
+export interface GrowthTrendPoint {
+  demo_id: string;
+  played_at: string;
+  map_name: string | null;
+  [metric: string]: string | number | null;
+}
+
+export interface GrowthReport {
+  community_player_id: string;
+  display_name: string;
+  diagnosis: {
+    sample: { demos: number; rounds: number; min_rounds: number; gate_met: boolean };
+    values: Record<string, number | null>;
+    community: Record<string, number | null>;
+    findings: GrowthFinding[];
+    strengths: GrowthFinding[];
+  };
+  trends: GrowthTrendPoint[];
+  rating_history: { mu: number; sigma: number; delta: number; played_at: string | null }[];
+  active_plan: GrowthPlanOut | null;
+  completed_plans: { id: string; focus_key: string; status: string; created_at: string }[];
+  commendations: { tag: string; count: number }[];
+  commendation_tags: string[];
+}

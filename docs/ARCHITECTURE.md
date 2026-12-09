@@ -99,3 +99,13 @@ Out-of-range upstream values sanitize to `None` (`Unavailable`) rather than clam
 - **Cold start:** a player's first rating is seeded from the composite strength in their first match's generation snapshot: `mu0 = 25 + (strength − 50) × 0.25`, `sigma0 = 25/3`.
 - **Balancer:** `optimize_teams(win_prob_fn=…, rating_coverage=…)` adds `|P(A wins) − 0.5| × 24 × coverage` to each split's objective, where coverage is the share of the roster with at least 3 rated games. The prediction is shown in the proposal explanation.
 - **Honest evaluation:** `GET /api/ratings` returns the leaderboard (`mu − 3σ`) and a rolling-origin backtest that predicts each match from earlier matches only, with Brier score, log loss and calibration against coin-flip baselines (0.25 / 0.693).
+
+## Player Growth Module (Phase 3)
+
+`backend/app/services/growth_service.py` turns a player's parsed demos into a diagnose → plan → practise → test loop. Everything is deterministic and based on the player's own matches.
+
+- **Findings** read "You died untraded in X of N deaths (Y%) vs community Z%". They need 40+ parsed rounds, plus a minimum event count per metric (10 deaths, 8 opening duels, 5 clutches). They are ranked by how far the player is below the community (at least 8% below to count) times how strongly the metric tracks winning: ADR / untraded deaths 1.0, opening duels 0.9, KAST 0.85, clutches 0.4, utility 0.35, flashes 0.3.
+- **Weekly plan:** one focus, a process goal for matches, a target that closes half the gap over the next 3 StackForge matches, free drills (25 min/day cap, 4×/week), a demo-review checklist, and a rule to judge sessions by plan adherence rather than rating. Admins or the player themself (linked SteamID) can create and close plans. A new plan replaces the active one.
+- **Progress** compares the focus metric in demos played after the plan started with the plan's baseline (`progress_to_target`: 0 = baseline, 1 = target). The Growth tab also shows the player's own trend lines. There is deliberately no public weakness leaderboard, and aim-trainer scores are not used as progress evidence.
+- **Commendations:** positive-only tags (great comms, clutch player, utility master, team player, calm leader, entry fragger) can be given after a lineup is finalized. Each giver can give each tag once per teammate per match, so support and IGL work gets recognised.
+- **Endpoints:** `GET /api/growth/players/{id}`, `POST /api/growth/players/{id}/plan`, `POST /api/growth/plans/{id}/complete`, `POST /api/rooms/{id}/commendations`.

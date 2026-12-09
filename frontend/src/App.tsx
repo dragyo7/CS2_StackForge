@@ -9,6 +9,7 @@ import {
   Plus,
   Server,
   Shield,
+  Sprout,
   Swords,
   Trophy,
   Users,
@@ -17,6 +18,7 @@ import { api, ApiError, setStoredToken } from './api';
 import { LeetifyAttribution } from './components/LeetifyAttribution';
 import { RatingsView } from './components/RatingsView';
 import { DemosView } from './components/DemosView';
+import { GrowthView } from './components/GrowthView';
 import { DashboardView } from './components/DashboardView';
 import { CommunityHubView } from './components/CommunityHubView';
 import { LandingAuthView } from './components/LandingAuthView';
@@ -29,7 +31,7 @@ import { SharedLineupView } from './components/SharedLineupView';
 import { TrustWatchView } from './components/TrustWatchView';
 import type { AuthState, FinalizedLineup, HealthResponse, MatchRoom, Player } from './types';
 
-type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'ratings' | 'demos' | 'cards' | 'trust' | 'ops';
+type Tab = 'landing' | 'dashboard' | 'community' | 'room' | 'players' | 'stats' | 'ratings' | 'growth' | 'demos' | 'cards' | 'trust' | 'ops';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<Tab>('room');
@@ -256,6 +258,17 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-tab ${tab === 'growth' && !sharedView ? 'active' : ''}`}
+            aria-current={tab === 'growth' && !sharedView ? 'page' : undefined}
+            onClick={() => {
+              setSharedView(null);
+              setTab('growth');
+            }}
+          >
+            <Sprout size={15} /> Growth
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${tab === 'demos' && !sharedView ? 'active' : ''}`}
             aria-current={tab === 'demos' && !sharedView ? 'page' : undefined}
             onClick={() => {
@@ -403,6 +416,8 @@ export const App: React.FC = () => {
           />
         ) : tab === 'ratings' ? (
           <RatingsView onError={setErrorMsg} />
+        ) : tab === 'growth' ? (
+          <GrowthView players={players} onError={setErrorMsg} />
         ) : tab === 'demos' ? (
           <DemosView isAdmin={canAdmin} onError={setErrorMsg} />
         ) : tab === 'stats' ? (

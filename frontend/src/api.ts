@@ -20,6 +20,8 @@ import type {
   TrustOverview,
   OutcomeRatingsResponse,
   DemoUploadOut,
+  GrowthPlanOut,
+  GrowthReport,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
@@ -621,6 +623,14 @@ export const api = {
   },
   reparseDemo: (id: string) => request<DemoUploadOut>(`/demos/${id}/reparse`, { method: 'POST' }),
   deleteDemo: (id: string) => request<void>(`/demos/${id}`, { method: 'DELETE' }),
+  growthReport: (cpId: string) => request<GrowthReport>(`/growth/players/${cpId}`),
+  createGrowthPlan: (cpId: string) => request<GrowthPlanOut>(`/growth/players/${cpId}/plan`, { method: 'POST' }),
+  completeGrowthPlan: (planId: string) => request<GrowthPlanOut>(`/growth/plans/${planId}/complete`, { method: 'POST' }),
+  commend: (roomId: string, toCpId: string, tag: string) =>
+    request<{ ok: boolean }>(`/rooms/${roomId}/commendations`, {
+      method: 'POST',
+      body: JSON.stringify({ to_community_player_id: toCpId, tag }),
+    }),
 
   // Operational Health, Canonical Metrics & Optional Secret Vault
   opsOverview: () => request<OpsOverview>('/ops/overview'),
