@@ -26,3 +26,12 @@ logs/
 test-results/
 playwright-report/
 blob-report/
+
+# Local databases hold real player data and must never be committed
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Python packaging artifacts
+*.egg-info/

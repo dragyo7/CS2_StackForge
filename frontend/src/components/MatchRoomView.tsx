@@ -1250,7 +1250,7 @@ export const MatchRoomView: React.FC<Props> = ({
                   <div>
                     <label htmlFor="room-res-map" className="field-label">Random Map Played (Post-Match Only)</label>
                     <select id="room-res-map" className="select" value={resMap} onChange={(e) => setResMap(e.target.value)}>
-                      {['de_mirage', 'de_inferno', 'de_nuke', 'de_overpass', 'de_ancient', 'de_anubis', 'de_dust2', 'de_train', 'de_vertigo'].map((m) => (
+                      {['de_mirage', 'de_inferno', 'de_nuke', 'de_overpass', 'de_ancient', 'de_anubis', 'de_cache', 'de_dust2', 'de_train', 'de_vertigo'].map((m) => (
                         <option key={m} value={m}>{m}</option>
                       ))}
                     </select>

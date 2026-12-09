@@ -183,6 +183,40 @@ def has_any_user(db: Session) -> bool:
     return (db.scalar(select(func.count(User.id))) or 0) > 0
 
 
+def signup_mode() -> str:
+    """'invite_only' (default whenever auth is required) or 'open' (legacy behaviour).
+
+    invite_only: the first account must present STACKFORGE_OWNER_BOOTSTRAP_TOKEN (so a stranger
+    who finds a fresh deployment cannot claim OWNER), and every later account must present a
+    valid community invite code. open: first user becomes OWNER and anyone may join the default
+    community, which is only appropriate for LOCAL single-machine use.
+    """
+    if not is_auth_required():
+        return "open"
+    raw = (os.getenv("STACKFORGE_SIGNUP_MODE") or "invite_only").strip().lower()
+    return "open" if raw == "open" else "invite_only"
+
+
+def _enforce_signup_policy(is_first: bool, invite_code: str | None) -> str | None:
+    """Validate signup under the current mode. Returns the invite code still to be redeemed."""
+    if signup_mode() == "open":
+        return invite_code
+    if is_first:
+        expected = (os.getenv("STACKFORGE_OWNER_BOOTSTRAP_TOKEN") or "").strip()
+        if not expected:
+            raise HTTPException(
+                status_code=403,
+                detail="Owner bootstrap is locked. Set STACKFORGE_OWNER_BOOTSTRAP_TOKEN on the server and sign up with it.",
+            )
+        provided = (invite_code or "").strip()
+        if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=403, detail="Invalid owner bootstrap token.")
+        return None  # the bootstrap token is not a community invite
+    if not invite_code or not invite_code.strip():
+        raise HTTPException(status_code=403, detail="Signups are invite-only. Ask a community owner or admin for an invite code.")
+    return invite_code
+
+
 def signup_user(
     db: Session,
     email: str,
@@ -210,6 +244,7 @@ def signup_user(
         # Non-first users remain global MEMBER regardless of any community invite role.
         is_first = not has_any_user(db)
         assigned_role = "OWNER" if is_first else "MEMBER"
+        invite_code = _enforce_signup_policy(is_first, invite_code)
 
         user = User(
             email=clean_email,

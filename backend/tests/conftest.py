@@ -7,6 +7,13 @@ from app.services import auth_service, refresh_coordinator
 
 
 @pytest.fixture(autouse=True)
+def _legacy_open_signup(monkeypatch):
+    """Existing suites exercise the open signup flow; invite-only (the hosted default) is
+    covered explicitly in test_signup_policy.py, which overrides this."""
+    monkeypatch.setenv("STACKFORGE_SIGNUP_MODE", "open")
+
+
+@pytest.fixture(autouse=True)
 def _reset_in_memory_runtime_state():
     """Ensures per-test isolation for global in-memory throttling and rate-limit state."""
     auth_service._LOGIN_ATTEMPTS.clear()

@@ -22,14 +22,26 @@ import type {
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 
-const TOKEN_KEY = 'stackforge_session_token';
+// Sessions live only in the HttpOnly `stackforge_session` cookie set by the backend, so page
+// scripts (including anything injected by XSS) can never read the session token. Unsafe
+// requests echo the readable `stackforge_csrf` cookie in X-CSRF-Token (double-submit CSRF).
+const LEGACY_TOKEN_KEY = 'stackforge_session_token';
 const COMMUNITY_KEY = 'stackforge_active_community_id';
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+function clearLegacyToken(): void {
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {
+    // storage unavailable (private mode / sandboxed iframe)
+  }
 }
-export function setStoredToken(token: string | null): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+clearLegacyToken();
+/** @deprecated Tokens are no longer readable by scripts; always returns null. */
+export function getStoredToken(): string | null {
+  return null;
+}
+/** @deprecated Kept for call-site compatibility; only clears tokens stored by older builds. */
+export function setStoredToken(_token: string | null): void {
+  clearLegacyToken();
 }
 export function getActiveCommunityId(): string | null {
   return localStorage.getItem(COMMUNITY_KEY);
@@ -67,20 +79,19 @@ export function getCookieValue(name: string): string | null {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getStoredToken();
   const communityId = getActiveCommunityId();
   const csrf = getCookieValue('stackforge_csrf');
   const method = (init?.method || 'GET').toUpperCase();
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(communityId ? { 'X-Community-Id': communityId } : {}),
     ...(csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { 'X-CSRF-Token': csrf } : {}),
     ...((init?.headers as Record<string, string>) || {}),
   };
   const resp = await fetch(`${API_BASE}${path}`, {
     ...init,
+    credentials: 'same-origin',
     headers,
   });
 

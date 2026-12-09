@@ -7,7 +7,7 @@
 
 ## 1. Current Phase C3 Design (Zero-Migration Deterministic Replay)
 
-In the current Phase C implementation ([match_result_service.py](file:///d:/CS2_StackForge/backend/app/services/match_result_service.py)), Private Community Elo ratings, `elo_confidence`, `elo_uncertainty`, `elo_tier`, `peak_elo`, `last_elo_delta`, and `mvp_count` are computed deterministically on read by replaying chronological `MatchResult` rows alongside `AuditEvent` records (`MATCH_RESULT_CORRECTION`, `MATCH_RESULT_VOID`, `MATCH_PLAYER_STATS`, `COMMUNITY_ELO_ADJUST`).
+In the current Phase C implementation ([match_result_service.py](../backend/app/services/match_result_service.py)), Private Community Elo ratings, `elo_confidence`, `elo_uncertainty`, `elo_tier`, `peak_elo`, `last_elo_delta`, and `mvp_count` are computed deterministically on read by replaying chronological `MatchResult` rows alongside `AuditEvent` records (`MATCH_RESULT_CORRECTION`, `MATCH_RESULT_VOID`, `MATCH_PLAYER_STATS`, `COMMUNITY_ELO_ADJUST`).
 
 This satisfies all C3/C4 requirements (duplicate protection, moderator voiding, bounded adjustments, auditable history, and separation from external FACEIT/Premier ratings) without altering existing tables in `backend/stackforge.db` or PostgreSQL.
 

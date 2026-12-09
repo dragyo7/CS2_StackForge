@@ -22,7 +22,7 @@
   - **Render Free Web Service:** `750` workspace instance hours/month, **ephemeral disk** (resets on deploy/sleep), spins down after `15` minutes of inactivity (~50s–60s cold start). Render Free PostgreSQL expires after **30 days**.
   - **Neon Free PostgreSQL:** `1 GB` project storage, `100 CU-hours/month`, up to `2 CU` compute; scales to zero after `5` minutes of inactivity and auto-wakes on next query without 30-day deletion.
 - **How StackForge runs on Render + Neon (`Dockerfile` + `render.yaml`):**
-  1. Multi-stage [Dockerfile](file:///d:/CS2_StackForge/Dockerfile) builds `frontend/dist` (`npm run build`) and installs `backend/requirements.txt` on `python:3.12.10-slim`.
+  1. Multi-stage [Dockerfile](../Dockerfile) builds `frontend/dist` (`npm run build`) and installs `backend/requirements.txt` on `python:3.12.10-slim`.
   2. `backend/app/main.py` serves both `/api/*` and built `frontend/dist` SPA on `$PORT` (`0.0.0.0`).
   3. `config.py` & `database.py` normalize `postgres://` / `postgresql://` URIs to `postgresql+psycopg://` with `pool_pre_ping=True`, and `migrations.py` runs dialect-safe schema creation on startup.
 - **Migrating Existing Local 16-Player SQLite DB → Neon PostgreSQL:**
@@ -34,8 +34,8 @@
 - **Render Deploy Steps:**
   1. Create a free PostgreSQL database on Neon (`https://neon.tech`) and copy its pooled `postgresql://...` URI.
   2. Export your local 16-player DB cleanly with `python -m app.migrate_db ...` (optional).
-  3. In Render Dashboard, choose **New -> Blueprint** pointing to the GitHub repo ([render.yaml](file:///d:/CS2_StackForge/render.yaml)).
-  4. Set `DATABASE_URL` (and optional `STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) in Render Environment Variables, then wait for `/api/health` (`status: "ok"`, `runtime_mode: "HOSTED_FREE"`, `frontend_bundle: "mounted"`). The very first user who signs up via the UI becomes community `OWNER`; subsequent signups default to `MEMBER`.
+  3. In Render Dashboard, choose **New -> Blueprint** pointing to the GitHub repo ([render.yaml](../render.yaml)).
+  4. Set `DATABASE_URL` (and optional `STEAM_API_KEY`, `FACEIT_API_KEY`, `LEETIFY_API_KEY`) in Render Environment Variables, then wait for `/api/health` (`status: "ok"`, `runtime_mode: "HOSTED_FREE"`, `frontend_bundle: "mounted"`). Signups are invite-only: the first account must enter `STACKFORGE_OWNER_BOOTSTRAP_TOKEN` and becomes `OWNER`; later accounts need a community invite code.
 
 ---
 

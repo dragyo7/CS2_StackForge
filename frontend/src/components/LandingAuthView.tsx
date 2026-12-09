@@ -144,13 +144,21 @@ export const LandingAuthView: React.FC<Props> = ({
                       />
                     </div>
                     <div>
-                      <label htmlFor="auth-invite" className="field-label">Private Invite Code (Optional)</label>
+                      <label htmlFor="auth-invite" className="field-label">
+                        {auth.require_auth
+                          ? auth.bootstrap_needed
+                            ? 'Owner Bootstrap Token (required)'
+                            : 'Private Invite Code (required)'
+                          : 'Private Invite Code (Optional)'}
+                      </label>
                       <input
                         id="auth-invite"
                         className="input mono"
                         value={inviteCode}
                         onChange={(e) => setInviteCode(e.target.value)}
-                        placeholder="SF-XXXXXXXXXX"
+                        placeholder={auth.require_auth && auth.bootstrap_needed ? 'From STACKFORGE_OWNER_BOOTSTRAP_TOKEN' : 'SF-XXXXXXXXXX'}
+                        required={Boolean(auth.require_auth)}
+                        autoComplete="off"
                       />
                     </div>
                   </>

@@ -32,12 +32,14 @@ _telemetry: dict[str, object] = {
 
 
 def _scheduler_disabled_reason() -> str | None:
-    if os.getenv("STACKFORGE_DISABLE_SCHEDULER") == "1":
-        return "disabled_by_env"
+    # Structural reasons first, so the reported reason stays stable when CI also sets
+    # STACKFORGE_DISABLE_SCHEDULER=1 (the scheduler is disabled either way).
     if resolve_runtime_mode() == "HOSTED_FREE":
         return "disabled_in_hosted_free"
     if "pytest" in sys.modules:
         return "disabled_in_tests"
+    if os.getenv("STACKFORGE_DISABLE_SCHEDULER") == "1":
+        return "disabled_by_env"
     return None
 
 
