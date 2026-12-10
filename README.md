@@ -265,7 +265,9 @@ Live MatchZy server testing · Render + Neon staging run · object storage (S3/R
 ## 📚 Documentation
 
 - [Architecture, Metrics, Matchmaking & Trust Model](docs/ARCHITECTURE.md)
-- [Development, Dependencies, Commands & Testing](docs/DEVELOPMENT.md)
+- [Development, Requirements, Fast Local Run & Testing](docs/DEVELOPMENT.md)
+- [Technologies, Engineering Techniques & CS2 Domain Guide](docs/LEARNING_AND_CRAFT_GUIDE.md)
+- [Roadmap & Future Plans](docs/MASTER_ROADMAP.md)
 - [External Integrations, Credentials & Compliance](docs/INTEGRATIONS.md)
 - [Operations, Launcher, Backups & Troubleshooting](docs/OPERATIONS.md)
 - [Security Hardening](docs/SECURITY_HARDENING.md) · [Deployment](docs/DEPLOYMENT.md) · [Backup & Recovery](docs/BACKUP_AND_RECOVERY.md)

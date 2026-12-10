@@ -68,6 +68,30 @@
 
 ---
 
+## Phase E & Upgrade Releases (PRs #1 – #7) — Shipped v1
+
+| ID | Task | Status | Notes / Evidence |
+|---|---|---|---|
+| **Phase E** | Staging audit remediation (`test_phase_e_remediation.py`) | `VERIFIED` | Community-scoped RBAC, closed `PRIVATE`/`HOST_ONLY` leaks, Steam OpenID verification, void/reopen state reconciliation, fail-closed backups, thread-safe rate limiting |
+| **Upgrade 1** | Phase 0 security & CI (`e515632`, `8846f49`) | `VERIFIED` | Invite-only hosted signup with bootstrap token, HttpOnly cookie + CSRF sessions, `cache` in Active Duty pool, DB untracked from git, CI workflow |
+| **Upgrade 2** | Leetify compliance (`4f22597`, `test_leetify_retention.py`) | `VERIFIED` | 8-hour retention sweep (`leetify_retention.py`), required attribution component, `STACKFORGE_LEETIFY_IN_BALANCER` opt-out |
+| **Upgrade 3** | Outcome ratings (`5bba74d`, `test_outcome_rating.py`) | `VERIFIED` | OpenSkill Plackett-Luce (`margin=3`), cold-start strength seeding, win-probability balancer hook, rolling-origin Brier/log-loss backtest |
+| **Upgrade 4** | Demo pipeline (`252cc40`, `test_demo_pipeline.py`) | `VERIFIED` | Manual + MatchZy auto-upload (`/api/demos/matchzy`), isolated `awpy 3.4` worker parsing, first-party demo stats preferred by balancer |
+| **Upgrade 5** | Growth module (`3621216`, `test_growth_module.py`) | `VERIFIED` | Sample-gated (`40+` rounds) findings, correlation-weighted single-focus weekly plans, free drills, progress trends, positive-only commendations |
+| **Release** | Ready-for-anyone release & visual README (`02fe47b`, `f1f4de1`, `e0a17a8`) | `VERIFIED` | MIT `LICENSE`, loopback-only `LOCAL` bypass, `STACKFORGE_REQUIRE_AUTH=1` in Docker, `awpy` analyzer fallback, Playwright E2E across all tabs; `90` backend + `8` frontend + `1` E2E passing |
+
+---
+
+## Future Roadmap (What Can Be Added Next)
+
+| Phase / Item | Status | Planned Scope |
+|---|---|---|
+| **Phase 4: Tick-level mechanics & WPA** | `NOT STARTED` | Counter-strafe %, time-to-damage, crosshair placement angle, and round win-probability added (WPA) model trained on stored community demos |
+| **Phase 5: Grounded AI coach** | `NOT STARTED` | Optional BYO-key LLM layer that orders/explains deterministic Growth plans with strict numeric verification against computed stats |
+| **Operations & Scale Backlog** | `NOT STARTED` | Live MatchZy server test, live Render + Neon deployment test, S3/R2 object storage for raw `.dem` files (replacing ephemeral Render disk), Discord webhook for finalized lineups, deeper Playwright coverage for hosted signup/Growth flows |
+
+---
+
 ## Change & Verification Log
 
 - **2026-12-04 (Phase 0 Release Gate):**
